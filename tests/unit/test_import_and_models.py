@@ -1,0 +1,148 @@
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from openpyxl import Workbook
+
+from electrochem.core import (
+    CVInput,
+    CVTrace,
+    CommonConfig,
+    ImportConfig,
+    TraceData,
+    TraceError,
+    TraceMetadata,
+    load_common_config,
+    read_trace,
+    to_json,
+)
+
+
+@pytest.mark.parametrize("delimiter", [",", ";", "\t", "|", " "])
+def test_delimiters_units_and_raw_provenance(tmp_path, delimiter):
+    source = tmp_path / "scan.txt"
+    header = delimiter.join(("Ewe/mV", "I/µA", "time_ms", "commanded_potential_v"))
+    rows = [delimiter.join(row) for row in [("1", "-30", "1000", "0.002"), ("2", "40", "2000", "0.003")]]
+    payload = "\ufeff" + "\n".join([header, *rows]) + "\n"
+    source.write_bytes(payload.encode())
+    result = read_trace(source)
+    np.testing.assert_allclose(result.potential_v, [0.001, 0.002])
+    np.testing.assert_allclose(result.current_a, [-3e-5, 4e-5])
+    np.testing.assert_allclose(result.time_s, [1.0, 2.0])
+    np.testing.assert_allclose(result.programmed_potential_v, [0.002, 0.003])
+    np.testing.assert_array_equal(result.source_rows, [2, 3])
+    assert result.source.sha256 == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert result.source.raw_rows[0] == ("1", "-30", "1000", "0.002")
+    assert result.source.conversions[1].original_unit == "µA"
+
+
+def test_explicit_column_mapping_decimal_and_header_offset(tmp_path):
+    source = tmp_path / "import.csv"
+    source.write_bytes("instrument\nX;Y\n0,3;-2,5\n0,4;3,5\n".encode())
+    cfg = ImportConfig(
+        header_row=2, decimal_separator=",", column_map={"potential": "X", "current_density": "Y"},
+        units={"potential": "V", "current_density": "A/m²"},
+    )
+    trace = read_trace(source, cfg)
+    assert trace.current_a is None
+    np.testing.assert_allclose(trace.current_density_ma_cm2, [-0.25, 0.35])
+    np.testing.assert_array_equal(trace.source_rows, [3, 4])
+
+
+def test_current_label_with_density_unit_and_whitespace_annotation(tmp_path):
+    source = tmp_path / "density.txt"
+    source.write_text("Potential (V)  Current (mA cm⁻²)\n0.1 1\n0.2 2\n", encoding="utf8")
+    result = read_trace(source)
+    assert result.current_a is None
+    np.testing.assert_equal(result.current_density_ma_cm2, [1, 2])
+
+
+def test_xlsx_requires_selection_and_preserves_workbook(tmp_path):
+    source = tmp_path / "input.xlsx"
+    workbook = Workbook()
+    workbook.active.title = "Notes"
+    sheet = workbook.create_sheet("Trial")
+    sheet.append(("Potential [V]", "Current (mA)", "t (min)"))
+    sheet.append((0.1, -0.2, 0.1))
+    sheet.append((0.2, 0.3, 0.2))
+    workbook.save(source)
+    original = source.read_bytes()
+    with pytest.raises(TraceError) as error:
+        read_trace(source)
+    assert error.value.finding.code == "WORKSHEET_REQUIRED"
+    trace = read_trace(source, ImportConfig(sheet_name="Trial"))
+    assert trace.source.sheet_name == "Trial"
+    np.testing.assert_allclose(trace.current_ma, [-0.2, 0.3])
+    np.testing.assert_allclose(trace.time_s, [6.0, 12.0])
+    assert original == source.read_bytes()
+
+
+def test_invalid_cells_have_original_locations_and_serialize_as_null(tmp_path):
+    source = tmp_path / "scan.csv"
+    source.write_bytes(b"E_V,I_mA\n0.1,NA\n\n0.2,inf\n0.3,bad\n0.4,-1\n")
+    trace = read_trace(source, synthetic=True)
+    assert trace.source.synthetic
+    assert [flag.code for flag in trace.qc_flags] == ["MISSING_VALUE", "NONFINITE_NUMBER", "INVALID_NUMBER"]
+    assert [flag.source_row for flag in trace.qc_flags] == [2, 4, 5]
+    assert trace.source.raw_rows[1] == ("0.2", "inf")
+    serialized = json.loads(to_json(trace))
+    assert serialized["current_a"] == [None, None, None, -0.001]
+
+
+@pytest.mark.parametrize(
+    ("content", "config", "code", "row"),
+    [
+        (b"E,I\n0.1,1\n", ImportConfig(), "UNIT_REQUIRED", 1),
+        (b"E_V,I_mA\n0.1,1\n", ImportConfig(units={"potential": "mV"}), "UNIT_CONFLICT", 1),
+        (b"E_V,I_mA,current_A\n0.1,1,2\n", ImportConfig(), "AMBIGUOUS_COLUMN", 1),
+        (b"E_V,I_mA\n0.1,1,2\n", ImportConfig(), "ROW_WIDTH_MISMATCH", 2),
+        (b'E_V,I_mA\n0.1,"1\n', ImportConfig(), "INVALID_DELIMITED_ROW", 2),
+    ],
+)
+def test_import_raises_structured_contract_errors(tmp_path, content, config, code, row):
+    source = tmp_path / "scan.csv"
+    source.write_bytes(content)
+    with pytest.raises(TraceError) as error:
+        read_trace(source, config)
+    assert (error.value.finding.code, error.value.finding.source_row) == (code, row)
+
+
+def test_source_snapshot_is_immutable():
+    original = np.array([0.0, 1.0])
+    result = TraceData.from_measurements(potential_v=original, current_ma=[-1, 2])
+    original[:] = [-5, -6]
+    np.testing.assert_array_equal(result.potential_v, [0, 1])
+    with pytest.raises(ValueError):
+        result.potential_v.setflags(write=True)
+    with pytest.raises(ValueError, match="same length"):
+        TraceData.from_measurements(potential_v=[0, 1], current_ma=[2])
+    with pytest.raises(ValueError, match="area_cm2"):
+        TraceMetadata(electrode_area_cm2=-1)
+
+
+def test_cv_inputs_keep_conditions_and_concentration():
+    trace = TraceData.from_measurements(
+        potential_v=[0, 1], current_ma=[-1, 2], metadata=TraceMetadata(reference_electrode="Li/Li+"),
+    )
+    cv_trace = CVTrace(trace_id="r1", trace=trace, fc_concentration_mm=0.5)
+    input_data = CVInput(sample_id="S1", formulation_id="A", traces=[cv_trace])
+    assert input_data.traces == (cv_trace,)
+    assert json.loads(to_json(input_data))["traces"][0]["fc_concentration_mm"] == 0.5
+
+
+def test_yaml_controls_and_defaults(tmp_path):
+    bundled = Path(__file__).resolve().parents[2] / "configs" / "common.yaml"
+    assert load_common_config(bundled) == CommonConfig()
+    override = tmp_path / "override.yaml"
+    override.write_text("ir:\n  high_ir_drop_v: 0.2\nsignal:\n  sg_window_v: 0.03\n", encoding="utf8")
+    loaded = load_common_config(override)
+    assert loaded.ir.high_ir_drop_v == 0.2
+    assert loaded.signal.sg_window_v == 0.03
+    override.write_text("signal:\n  sg_window_V: 0.03\n", encoding="utf8")
+    with pytest.raises(ValueError, match="Unknown signal options"):
+        load_common_config(override)
+    override.write_text("scan:\n  maximum_missing_points: -1\n", encoding="utf8")
+    with pytest.raises(ValueError, match="maximum_missing_points"):
+        load_common_config(override)

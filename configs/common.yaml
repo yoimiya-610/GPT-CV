@@ -1,0 +1,39 @@
+import_config:
+  column_map: {}
+  units: {}
+  delimiter: null
+  encoding: utf-8-sig
+  sheet_name: null
+  header_row: 1
+  decimal_separator: "."
+
+scan:
+  potential_epsilon_v: 0.0000001
+  minimum_reversal_span_v: 0.010
+  minimum_reversal_steps: 3
+  maximum_missing_points: 1
+  maximum_interpolation_gap_v: 0.005
+  maximum_gap_factor: 8.0
+  cycle_closure_tolerance_v: 0.010
+  maximum_current_disagreement_fraction: 0.05
+  current_consistency_floor_a: 0.00000001
+
+ir:
+  high_ir_drop_v: 0.15
+  maximum_backtrack_fraction: 0.02
+  maximum_backtrack_v: 0.010
+  maximum_duplicate_fraction: 0.10
+  maximum_span_distortion_fraction: 0.25
+
+signal:
+  sg_window_v: 0.020
+  sg_polyorder: 3
+  uniform_spacing_rtol: 0.0000001
+  robust_huber_c: 1.345
+  robust_max_iterations: 50
+  robust_tolerance: 0.000000001
+  peak_top_fraction: 0.90
+  peak_fit_maximum_width_v: 0.040
+  peak_fit_minimum_points: 5
+  peak_fit_maximum_relative_rmse: 0.05
+  peak_fit_maximum_shift_v: 0.002

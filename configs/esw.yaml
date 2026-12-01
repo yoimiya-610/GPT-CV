@@ -1,0 +1,85 @@
+absolute_threshold_ma_cm2: 0.10
+absolute_threshold_ma: 0.10
+noise_multiplier: 6.0
+sensitivity_thresholds_ma_cm2: [0.01, 0.05, 0.10, 0.20, 0.50]
+sensitivity_thresholds_ma: []
+raw_threshold_ma_cm2: null
+raw_threshold_ma: null
+
+baseline_initial_fraction: 0.15
+baseline_ocp_window_v: 0.20
+baseline_minimum_width_v: 0.025
+baseline_minimum_points: 12
+baseline_window_fractions: [1.0, 0.5, 0.25]
+baseline_shape_bins: 6
+baseline_residual_threshold_fraction: 0.40
+baseline_structure_noise_multiplier: 2.5
+baseline_peak_threshold_fraction: 0.60
+baseline_peak_noise_multiplier: 6.0
+baseline_convergence_rmse_fraction: 0.001
+
+hysteresis_fraction: 0.70
+minimum_event_width_v: 0.030
+minimum_sustained_width_v: 0.050
+preferred_tail_width_v: 0.100
+above_threshold_fraction: 0.95
+maximum_gap_v: 0.010
+positive_slope_reference_fraction: 0.85
+minimum_measured_support_points: 4
+method_disagreement_v: 0.10
+
+peak_minimum_width_v: 0.008
+peak_prominence_threshold_fraction: 0.30
+peak_prominence_noise_multiplier: 4.0
+peak_recovery_observation_v: 0.050
+peak_recovery_current_fraction: 0.25
+peak_recovery_noise_multiplier: 3.0
+peak_recovery_minimum_fraction: 0.80
+passivation_minimum_decay_fraction: 0.50
+terminal_peak_minimum_drop_fraction: 0.20
+
+tangent_current_fraction_low: 0.20
+tangent_current_fraction_high: 0.80
+tangent_minimum_fit_width_v: 0.020
+tangent_preferred_fit_width_v: 0.050
+tangent_minimum_points: 7
+tangent_minimum_r_squared: 0.95
+tangent_maximum_relative_rmse: 0.08
+tangent_minimum_slope_snr: 3.0
+tangent_maximum_extrapolation_v: 0.10
+tangent_maximum_onset_delay_v: 0.025
+derivative_noise_multiplier: 5.0
+derivative_minimum_width_v: 0.012
+derivative_minimum_rise_fraction: 0.20
+derivative_search_before_v: 0.070
+derivative_search_after_v: 0.040
+exponential_minimum_width_v: 0.050
+exponential_minimum_points: 10
+exponential_noise_multiplier: 3.0
+exponential_minimum_log10_rise: 0.12
+exponential_minimum_r_squared: 0.80
+exponential_minimum_rmse_gain_fraction: 0.10
+
+overlap_lookahead_v: 0.120
+overlap_shoulder_window_v: 0.040
+overlap_minimum_slope_drop_fraction: 0.30
+overlap_minimum_curvature_snr: 4.0
+overlap_severe_shift_v: 0.035
+overlap_peak_width_multiplier: 2.0
+
+cycle_peak_match_tolerance_v: 0.050
+cycle_minimum_attenuation_fraction: 0.40
+comparison_scan_rate_fraction: 0.05
+comparison_area_fraction: 0.05
+comparison_temperature_tolerance_k: 2.0
+
+uncertainty_filter_factors: [0.75, 1.25]
+uncertainty_warning_v: 0.050
+boundary_score_weights: [0.15, 0.15, 0.25, 0.15, 0.15, 0.10, 0.05]
+censor_score_weights: [0.35, 0.30, 0.20, 0.15]
+quality_signal_to_noise_target: 10.0
+quality_partial_support_score: 0.65
+quality_review_cap: 0.79
+quality_severe_cap: 0.59
+pass_score: 0.80
+review_score: 0.60

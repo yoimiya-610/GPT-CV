@@ -1,0 +1,84 @@
+primary_trace_id: null
+cycle_index: null
+cycle_selection: prefer_second
+default_temperature_k: 298.15
+maximum_pair_separation_v: 0.40
+maximum_ir_extended_pair_separation_v: 0.65
+delta_ep_preferred_low_v: 0.055
+delta_ep_preferred_high_v: 0.120
+delta_ep_warning_low_v: 0.045
+delta_ep_warning_high_v: 0.250
+current_ratio_preferred_low: 0.85
+current_ratio_preferred_high: 1.15
+instability_ratio_threshold: 0.70
+maximum_reference_current_ratio: 1.50
+midpoint_stability_target_v: 0.005
+maximum_midpoint_ir_shift_v: 0.020
+prior_sigma_v: 0.080
+
+minimum_peak_prominence_ma: 0.005
+minimum_peak_width_v: 0.008
+detrended_peak_window_v: 0.180
+detrended_peak_prominence_multiplier: 1.50
+minimum_peak_snr: 5.0
+preferred_peak_snr: 12.0
+minimum_noise_sigma_ma: 0.00005
+peak_top_fraction: 0.90
+peak_fit_window_factors: [0.75, 1.25]
+peak_fit_maximum_sensitivity_v: 0.002
+peak_match_tolerance_v: 0.025
+peak_merge_tolerance_v: 0.015
+peak_overlap_width_fraction: 0.60
+half_peak_width_relative_tolerance: 0.35
+cycle_peak_match_tolerance_v: 0.030
+cycle_current_change_fraction: 0.20
+cycle_background_change_ma: 0.025
+
+baseline_window_v: 0.100
+baseline_minimum_width_v: 0.025
+baseline_minimum_points: 9
+baseline_minimum_peak_gap_v: 0.025
+baseline_maximum_extrapolation_v: 0.160
+baseline_shoulder_factors: [3.0, 2.5, 2.0, 1.5]
+baseline_residual_prominence_fraction: 0.10
+baseline_decay_time_min_s: 0.03
+baseline_decay_time_max_s: 30.0
+baseline_decay_grid_points: 15
+baseline_decay_minimum_gain: 0.20
+baseline_competing_rmse_fraction: 0.25
+baseline_height_sensitivity_fraction: 0.18
+baseline_position_sensitivity_v: 0.004
+baseline_maximum_projection_multiple: 2.5
+nicholson_minimum_vertex_overrun_v: 0.10
+nicholson_minimum_switch_current_ratio: 0.05
+
+blank_scan_rate_tolerance: 0.05
+blank_area_tolerance: 0.05
+blank_temperature_tolerance_k: 2.0
+blank_dilution_tolerance: 0.01
+blank_ru_relative_tolerance: 0.25
+blank_ru_absolute_tolerance_ohm: 5.0
+blank_minimum_points: 15
+blank_minimum_common_width_v: 0.10
+blank_maximum_reference_shift_v: 0.030
+blank_maximum_reference_uncertainty_v: 0.005
+blank_switch_potential_tolerance_v: 0.050
+blank_artifact_match_v: 0.12
+blank_artifact_balance_fraction: 0.30
+blank_artifact_excursion_fraction: 0.12
+blank_background_shift_ma: 0.025
+blank_other_peak_relative_prominence: 0.45
+blank_matched_peak_relative_prominence: 0.50
+
+default_fc_concentration_mm: 1.0
+additional_fc_concentration_mm: 0.5
+peak_pair_ambiguity_margin: 0.12
+identity_pass_score: 0.80
+reference_quality_pass_score: 0.70
+identity_level0_cap: 0.65
+identity_level1_cap: 0.88
+quality_unmeasured_stability_cap: 0.85
+minimum_identity_coverage: 0.45
+minimum_reference_quality_coverage: 0.55
+identity_weights: [0.35, 0.30, 0.15, 0.10, 0.05, 0.05]
+reference_quality_weights: [0.20, 0.20, 0.25, 0.15, 0.10, 0.10]

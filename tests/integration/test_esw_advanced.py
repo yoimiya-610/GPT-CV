@@ -1,0 +1,281 @@
+from dataclasses import replace
+import json
+from math import erf, pi, sqrt
+
+import numpy as np
+import pytest
+
+from electrochem.core import LSVInput, TraceData, TraceMetadata, to_json
+from electrochem.esw import ESWConfig, ESWStatus, QualityGrade, ReactionClass, analyze_esw, analyze_esw_window
+
+
+def gaussian(x, amplitude=0.8, center=0.40, sigma=0.04):
+    return amplitude * np.exp(-0.5 * ((x - center) / sigma) ** 2)
+
+
+def input_data(x, y, *, sign=1, metadata=None, rate=True, time=True, raw=None, name="s1", mode="density"):
+    metadata = metadata or TraceMetadata(
+        reference_electrode="Li/Li+", reference_scale_id="ref-01", electrode_material="Pt",
+        electrode_area_cm2=1.0, temperature_k=298.15, scan_rate_v_s=0.05 if rate else None,
+        sample_state="fresh matched aliquots", r_u_ohm=0.0, ir_compensation_status="none",
+    )
+    return LSVInput(
+        sample_id=name, formulation_id="f1", direction="anodic" if sign == 1 else "cathodic",
+        trace=TraceData.from_measurements(
+            potential_v=3 + sign * x if raw is None else raw,
+            **({"current_density_ma_cm2": y} if mode == "density" else {"current_ma": y}),
+            time_s=x / .05 if time else None, metadata=metadata,
+        ),
+    )
+
+
+def codes(result):
+    return {flag.code for flag in result.qc_flags}
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_auxiliary_estimates_remain_distinct_from_primary_threshold(sign):
+    x = np.linspace(0, 1.2, 1201)
+    baseline = .02 + .2 * x
+    result = analyze_esw(input_data(x, baseline + sign * 4 * np.maximum(0, x - .60), sign=sign))
+    assert result.status is ESWStatus.BOUNDARY_OBSERVED
+    assert result.quality_grade is QualityGrade.PASS
+    assert result.onset_potential_v == pytest.approx(3 + sign * .625, abs=.002)
+    assert result.tangent_onset_v == pytest.approx(3 + sign * .60, abs=.002)
+    assert result.derivative_onset_v == pytest.approx(3 + sign * .60, abs=.004)
+    evidence = result.diagnostics.tangent
+    assert evidence.valid and evidence.reaction.r_squared > .999
+    assert evidence.extrapolation_v > 0
+    assert evidence.background.slope_per_v == pytest.approx(sign * .20, abs=1e-8)
+    assert evidence.reaction.slope_per_v == pytest.approx(4.0 + sign * .20, abs=.01)
+    assert result.exponential_growth_score == 0
+    assert "LINEAR_CURRENT_FITS_AS_WELL" in result.diagnostics.exponential.rejection_reasons
+    assert result.score_breakdown.score_kind == "boundary"
+    assert sum(component.weight for component in result.score_breakdown.components) == pytest.approx(1)
+
+
+def test_exponential_support_and_plateau_without_fit():
+    x = np.linspace(0, 1.2, 1201)
+    growing = .020 * np.maximum(0, np.expm1(7 * (x - .52)))
+    result = analyze_esw(input_data(x, growing))
+    evidence = result.diagnostics.exponential
+    assert evidence.growth_score > .95
+    assert evidence.log10_fit.slope_per_v > 0
+    assert evidence.exponential_current_rmse < evidence.linear_current_rmse
+    plateau = .25 * np.clip((x - .60) / .025, 0, 1)
+    flat = analyze_esw(input_data(x, plateau))
+    assert flat.status is ESWStatus.BOUNDARY_OBSERVED
+    assert flat.exponential_growth_score == 0
+    assert flat.tangent_onset_v is None
+    assert "TANGENT_FIT_FAILED" in codes(flat)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_local_peak_charge_uses_actual_time_with_direction_normalization(sign):
+    x = np.linspace(0, 1.2, 1201)
+    y = .02 + .2 * x + sign * gaussian(x)
+    result = analyze_esw(input_data(x, y, sign=sign))
+    event, = result.reaction_events
+    peak, = result.localized_reaction_peaks
+    charge = event.charge
+    assert event.reaction_class is ReactionClass.LOCAL_PEAK
+    assert charge.basis == "time" and charge.unit == "mC/cm²"
+    a, b = sorted(sign * (value - 3) for value in charge.interval_v)
+    factor = .8 * .04 * sqrt(pi / 2)
+    area = factor * (erf((b - .4) / (.04 * sqrt(2))) - erf((a - .4) / (.04 * sqrt(2))))
+    assert charge.value == pytest.approx(area / .05, rel=2e-4)
+    assert peak.charge_mc_cm2 == charge.value
+    assert peak.charge_mc is None
+
+
+def test_charge_rate_fallback_integrates_raw_potential_after_ir_correction():
+    x = np.linspace(0, 1.2, 2401)
+    g = gaussian(x)
+    baseline_slope = .22
+    y = .02 + baseline_slope * x + g
+    k = .05  # area of 1 cm² and resistance of 50 ohm convert mA/cm² to V.
+    raw = 3 + x + k * y
+    metadata = TraceMetadata(
+        electrode_area_cm2=1.0, scan_rate_v_s=.05, reference_electrode="Li/Li+",
+        r_u_ohm=50.0, ir_compensation_status="none",
+    )
+    result = analyze_esw(input_data(x, y, metadata=metadata, time=False, raw=raw))
+    charge = result.reaction_events[0].charge
+    assert charge.basis == "raw_potential_scan_rate"
+    a, b = sorted(potential - 3 for potential in charge.interval_v)
+    area = .8 * .04 * sqrt(pi / 2) * (erf((b - .4) / (.04 * sqrt(2))) - erf((a - .4) / (.04 * sqrt(2))))
+    expected = ((1 + k * baseline_slope) * area + .5 * k * (gaussian(b)**2 - gaussian(a)**2)) / .05
+    assert charge.value == pytest.approx(expected, rel=3e-4)
+    assert abs(charge.value - area / .05) > .01
+
+
+def test_charge_without_time_and_rate_is_unavailable_and_total_mode_has_own_units():
+    x = np.linspace(0, 1.2, 1201)
+    no_time = analyze_esw(input_data(x, gaussian(x), rate=False, time=False))
+    assert no_time.localized_reaction_peaks[0].charge_mc_cm2 is None
+    assert "CHARGE_TIME_OR_SCAN_RATE_UNAVAILABLE" in codes(no_time)
+    metadata = TraceMetadata(reference_electrode="Li/Li+", ir_compensation_status="full")
+    total = analyze_esw(input_data(x, gaussian(x), mode="total", metadata=metadata))
+    assert total.reaction_events[0].charge.unit == "mC"
+    assert total.localized_reaction_peaks[0].charge_mc > 0
+    assert total.localized_reaction_peaks[0].charge_mc_cm2 is None
+
+
+def test_resolved_multiple_peaks_share_event_charge_without_deconvolution():
+    x = np.linspace(0, 1.2, 1201)
+    response = gaussian(x, .80, .37, .040) + gaussian(x, .75, .49, .040)
+    result = analyze_esw(input_data(x, response))
+    event, = result.reaction_events
+    assert len(event.peaks) == 2
+    assert event.charge is not None and not event.charge.partial
+    assert all(peak.charge_mc_cm2 is None for peak in event.peaks)
+    assert "CHARGE_EVENT_ONLY" in codes(result)
+
+
+def test_composite_peak_wall_does_not_allocate_charge_and_severe_overlap_withholds_boundary():
+    x = np.linspace(0, 1.2, 1201)
+    response = .28 * np.clip((x - .54) / .29, 0, 1) + gaussian(x, .64, .59, .055)
+    result = analyze_esw(input_data(x, response))
+    assert result.status is ESWStatus.REVIEW
+    assert result.first_onset_potential_v is not None
+    assert result.onset_potential_v is None
+    assert result.sustained_reaction_region is None
+    assert result.diagnostics.reverse_sustained_region is not None
+    assert result.quality_grade is QualityGrade.FAIL
+    assert "PEAK_WALL_OVERLAP_SEVERE" in codes(result)
+    overlap = result.diagnostics.overlap
+    assert overlap.severe and overlap.sensitivity_v > .035
+    assert overlap.candidate_interval_v[0] < overlap.candidate_interval_v[1]
+    assert result.reaction_events[-1].charge.partial
+    assert result.localized_reaction_peaks[0].charge_mc_cm2 is None
+    assert "peak_wall_separation" in result.diagnostics.uncertainty.unresolved_sources
+
+
+def test_uncertainty_reports_definitional_sensitivity_separately_and_ru_component():
+    x = np.linspace(0, 1.2, 1201)
+    current = .02 + .18 * x + 4 * np.maximum(0, x - .60)
+    data = input_data(x, current)
+    metadata = replace(data.trace.metadata, r_u_ohm=30, r_u_uncertainty_ohm=3,
+                       ir_compensation_status="partial", ir_compensation_fraction=.5)
+    data = replace(data, trace=replace(data.trace, metadata=metadata, potential_v=3 + x + .015 * current))
+    result = analyze_esw(data)
+    evidence = result.diagnostics.uncertainty
+    assert result.onset_potential_v == pytest.approx(3.625, abs=.002)
+    assert {item.method for item in evidence.variants} == {"baseline", "filter"}
+    assert evidence.sample_bracket_v[0] <= result.onset_potential_v <= evidence.sample_bracket_v[1]
+    assert evidence.threshold_definition_range_v[1] - evidence.threshold_definition_range_v[0] > .08
+    assert result.uncertainty_v < .005
+    assert evidence.ru_component_v == pytest.approx((.02 + .18 * .625 + .10) * .001 * 1.5, rel=.02)
+    assert "independent_repeatability" in evidence.unresolved_sources
+
+
+def test_cycle_matches_peak_and_quantifies_attenuation_on_common_interval():
+    x = np.linspace(0, 1.2, 1201)
+    early = input_data(x, gaussian(x, .8) + 3 * np.maximum(0, x - .82))
+    late = input_data(x, gaussian(x, .32, center=.406) + 3 * np.maximum(0, x - .846))
+    result = analyze_esw(replace(early, cycle2_data=late.trace))
+    comparison = result.cycle_comparison
+    matched, = comparison.peak_comparisons
+    assert comparison.conditions.comparable
+    assert comparison.sustained_boundary_shift_v == pytest.approx(.026, abs=.002)
+    assert matched.peak_shift_v == pytest.approx(.006, abs=.002)
+    assert matched.charge_attenuation_fraction == pytest.approx(.60, abs=.025)
+    assert matched.cycle1_charge.interval_v == matched.cycle2_charge.interval_v
+    assert matched.current_attenuation_fraction == pytest.approx(.60, abs=.01)
+    assert matched.charge_attenuation_fraction == result.localized_reaction_peaks[0].cycle2_attenuation_fraction
+    assert "REACTION_DEPLETION_POSSIBLE" in codes(result)
+
+
+def test_cycle_disappearance_requires_a_measured_interval_and_cannot_be_assumed_from_mismatch():
+    x = np.linspace(0, 1.2, 1201)
+    early = input_data(x, gaussian(x, .8))
+    late = input_data(x, np.zeros_like(x))
+    result = analyze_esw(replace(early, cycle2_data=late.trace))
+    comparison, = result.cycle_comparison.peak_comparisons
+    assert comparison.cycle2_peak_index is None
+    assert comparison.charge_attenuation_fraction == pytest.approx(1)
+    assert comparison.cycle2_charge.value == pytest.approx(0)
+    incompatible = replace(late.trace, metadata=replace(late.trace.metadata, scan_rate_v_s=.20))
+    refused = analyze_esw(replace(early, cycle2_data=incompatible))
+    assert not refused.cycle_comparison.conditions.comparable
+    assert "CYCLE_CONDITIONS_MISMATCH" in codes(refused)
+    assert refused.localized_reaction_peaks[0].cycle2_attenuation_fraction is None
+    assert "REACTION_DEPLETION_POSSIBLE" not in codes(refused)
+
+
+def test_window_reports_exact_observed_difference_or_strict_censor_limit():
+    x = np.linspace(0, 1.2, 1201)
+    ramp = 4 * np.maximum(0, x - .60)
+    anode = input_data(x, ramp, name="a1")
+    cathode = input_data(x, -ramp, sign=-1, name="c1")
+    exact = analyze_esw_window(anode, cathode)
+    assert exact.conditions.comparable
+    assert exact.esw_sustained_v == pytest.approx(1.25, abs=.002)
+    assert exact.esw_first_v == pytest.approx(1.25, abs=.002)
+    quiet = input_data(x, np.zeros_like(x))
+    bound = analyze_esw_window(quiet, cathode)
+    assert bound.esw_sustained_v is None
+    assert bound.sustained.lower_bound_v == pytest.approx(1.825, abs=.002)
+    assert bound.first.lower_bound_v == pytest.approx(1.825, abs=.002)
+    assert bound.sustained.lower_bound_inclusive is False
+    assert bound.anodic.score_breakdown.score_kind == "censoring"
+    assert bound.anodic.quality_grade is QualityGrade.PASS
+    report = json.loads(to_json(bound))
+    assert report["sustained"]["width_v"] is None
+
+
+def test_window_distinguishes_first_peak_from_sustained_censor_and_rejects_unmatched_conditions():
+    x = np.linspace(0, 1.2, 1201)
+    anode = input_data(x, gaussian(x))
+    cathode = input_data(x, -4 * np.maximum(0, x - .60), sign=-1)
+    result = analyze_esw_window(anode, cathode)
+    assert result.esw_first_v is not None
+    assert result.sustained.lower_bound_v is not None
+    other = replace(cathode, trace=replace(cathode.trace, metadata=replace(
+        cathode.trace.metadata, reference_electrode="LTO", sample_state=None,
+    )))
+    incompatible = analyze_esw_window(anode, other)
+    assert not incompatible.conditions.comparable
+    assert incompatible.conditions.mismatches == ("reference_electrode",)
+    assert incompatible.conditions.missing_required == ("sample_state",)
+    assert {"WINDOW_CONDITIONS_MISMATCH", "WINDOW_CONDITIONS_INCOMPLETE"} <= codes(incompatible)
+    assert incompatible.esw_first_v is None and incompatible.sustained.lower_bound_v is None
+    with pytest.raises(ValueError, match="anodic sweep"):
+        analyze_esw_window(cathode, anode)
+
+
+def test_window_keeps_unknown_sustained_limit_for_short_tail_and_no_boundary_order_assumption():
+    xa = np.linspace(0, .67, 671)
+    xc = np.linspace(0, 1.2, 1201)
+    short = input_data(xa, 4 * np.maximum(0, xa - .61))
+    cathode = input_data(xc, -4 * np.maximum(0, xc - .60), sign=-1)
+    incomplete = analyze_esw_window(short, cathode)
+    assert incomplete.anodic.status is ESWStatus.INSUFFICIENT_TAIL
+    assert incomplete.first.width_v is not None
+    assert incomplete.sustained.width_v is incomplete.sustained.lower_bound_v is None
+    shifted = replace(cathode, trace=replace(cathode.trace, potential_v=cathode.trace.potential_v + 1.5))
+    inverted = analyze_esw_window(input_data(xc, 4 * np.maximum(0, xc - .60)), shifted)
+    assert inverted.conditions.comparable
+    assert {"WINDOW_FIRST_BOUNDARIES_INVERTED", "WINDOW_SUSTAINED_BOUNDARIES_INVERTED"} <= codes(inverted)
+    assert inverted.first.width_v is inverted.sustained.width_v is None
+
+
+def test_quality_caps_unknown_ir_and_configurable_component_weights():
+    x = np.linspace(0, 1.2, 1201)
+    data = input_data(x, 4 * np.maximum(0, x - .60))
+    metadata = replace(data.trace.metadata, ir_compensation_status="unknown")
+    result = analyze_esw(replace(data, trace=replace(data.trace, metadata=metadata)))
+    assert result.status is ESWStatus.BOUNDARY_OBSERVED
+    assert result.quality_grade is QualityGrade.REVIEW
+    assert "IR_COMPENSATION_UNKNOWN" in result.score_breakdown.cap_reasons
+    assert ESWConfig(boundary_score_weights=(1.0, 0, 0, 0, 0, 0, 0)).boundary_score_weights[1] == 0
+    with pytest.raises(ValueError, match="weights summing to one"):
+        ESWConfig(boundary_score_weights=(1.0, 1.0, 0, 0, 0, 0, 0))
+
+
+def test_empty_signal_does_not_gain_boundary_evidence_from_absent_overlap():
+    x = np.linspace(0, 1.2, 1201)
+    result = analyze_esw(input_data(x, np.full_like(x, np.nan)))
+    assert result.status is ESWStatus.INVALID_DATA
+    assert result.confidence_score == 0.0
+    assert result.quality_grade is QualityGrade.FAIL
