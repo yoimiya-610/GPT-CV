@@ -98,6 +98,8 @@ class ReactionPeak:
     reaction_class: ReactionClass
     qc_flags: tuple[QCFlag, ...]
     charge_mc: float | None = None
+    source_index: int | None = None
+    source_row: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

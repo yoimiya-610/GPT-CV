@@ -63,7 +63,7 @@ def integrate_charge(
 def add_event_charges(result: ESWResult) -> ESWResult:
     events = []
     significant = (ReactionClass.LOCAL_PEAK, ReactionClass.PASSIVATION_LIKE,
-                   ReactionClass.OVERLAPPED, ReactionClass.TRUNCATED_EVENT)
+                   ReactionClass.OVERLAPPED, ReactionClass.TRUNCATED_EVENT, ReactionClass.SUSTAINED_REACTION)
     extra = []
     for event in result.reaction_events:
         if not event.peaks and event.reaction_class not in significant:
@@ -84,7 +84,7 @@ def add_event_charges(result: ESWResult) -> ESWResult:
             note = QCFlag(code, "Only interval charge is identifiable for this truncated or composite reaction", Severity.INFO)
             flags = (*flags, note)
             peaks = tuple(replace(peak, qc_flags=peak.qc_flags + flags) for peak in peaks)
-        events.append(replace(event, peaks=peaks, charge=charge, qc_flags=flags))
+        events.append(replace(event, peaks=peaks, charge=charge, qc_flags=event.qc_flags + flags))
         extra.extend(flag for flag in flags if flag not in extra)
     return replace(result, reaction_events=tuple(events),
                    localized_reaction_peaks=tuple(peak for event in events for peak in event.peaks),

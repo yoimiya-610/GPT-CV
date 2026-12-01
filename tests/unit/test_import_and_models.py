@@ -51,6 +51,68 @@ def test_explicit_column_mapping_decimal_and_header_offset(tmp_path):
     np.testing.assert_array_equal(trace.source_rows, [3, 4])
 
 
+def test_explicit_mapping_reserves_a_column_before_auto_detection(tmp_path):
+    source = tmp_path / "mapping.csv"
+    source.write_text("potential/V,Ewe/V,current/A\n0.1,1.0,0.01\n0.2,2.0,0.02\n", encoding="utf-8")
+    trace = read_trace(source, ImportConfig(column_map={"programmed_potential": "Ewe/V"}))
+    np.testing.assert_equal(trace.potential_v, [0.1, 0.2])
+    np.testing.assert_equal(trace.programmed_potential_v, [1.0, 2.0])
+    with pytest.raises(TraceError, match="COLUMN_REUSED"):
+        read_trace(source, ImportConfig(column_map={"potential": "Ewe/V", "programmed_potential": "Ewe/V"}))
+
+
+def test_custom_unit_suffixes_are_validated_before_scaling(tmp_path):
+    source = tmp_path / "custom.csv"
+    source.write_text("Axis/mV,Response/µA,Ticks_ms\n500,5,0\n501,6,1\n", encoding="utf-8")
+    mapping = {"potential": "Axis/mV", "current": "Response/µA", "time": "Ticks_ms"}
+    trace = read_trace(source, ImportConfig(column_map=mapping))
+    np.testing.assert_allclose(trace.potential_v, [.5, .501])
+    np.testing.assert_allclose(trace.current_a, [5e-6, 6e-6])
+    np.testing.assert_allclose(trace.time_s, [0, .001])
+    with pytest.raises(TraceError, match="UNIT_CONFLICT") as exc:
+        read_trace(source, ImportConfig(column_map=mapping, units={"current": "mA"}))
+    assert exc.value.finding.column == "Response/µA"
+
+
+@pytest.mark.parametrize("header", ["E/MV,I/mA", "E/V,I/MA", "E/V,I/mA,t/MS"])
+def test_unsupported_capital_prefix_is_not_treated_as_milli(tmp_path, header):
+    source = tmp_path / "prefix.csv"
+    source.write_text(f"{header}\n0.2,5,0\n", encoding="utf-8")
+    with pytest.raises(TraceError, match="UNSUPPORTED_UNIT"):
+        read_trace(source)
+
+
+def test_bom_and_reference_annotations_preserve_units_and_coordinate_scale(tmp_path):
+    source = tmp_path / "axis.csv"
+    source.write_text("Potential (mV vs Li/Li+),<I>/µA,Commanded potential (V vs. Li/Li+)\n"
+                      "800,-2,0.799\n810,3,0.809\n", encoding="utf-8-sig")
+    config = ImportConfig(encoding="utf-8")
+    trace = read_trace(source, config)
+    assert trace.metadata.reference_electrode == "Li/Li+"
+    assert trace.source.headers[0] == "Potential (mV vs Li/Li+)"
+    np.testing.assert_allclose(trace.potential_v, [.8, .81])
+    np.testing.assert_allclose(trace.programmed_potential_v, [.799, .809])
+    supplied = TraceMetadata(reference_electrode="li/li+")
+    assert read_trace(source, config, metadata=supplied).metadata == supplied
+    with pytest.raises(TraceError, match="REFERENCE_CONFLICT"):
+        read_trace(source, config, metadata=TraceMetadata(reference_electrode="LTO"))
+    source.write_text("E/V vs Li/Li+,I/A,Commanded potential (V vs LTO)\n0.8,-0.002,0.799\n", encoding="utf-8")
+    with pytest.raises(TraceError, match="REFERENCE_CONFLICT") as exc:
+        read_trace(source)
+    assert exc.value.finding.column == "Commanded potential (V vs LTO)"
+
+
+def test_multiword_whitespace_header_has_one_column_per_measurement(tmp_path):
+    source = tmp_path / "instrument.txt"
+    source.write_text("Elapsed time (ms) Working electrode potential (mV vs Li/Li+) Working electrode current (µA)\n"
+                      "0 800 2\n1 801 3\n", encoding="utf-8")
+    trace = read_trace(source)
+    assert trace.source.delimiter == "whitespace"
+    assert trace.metadata.reference_electrode == "Li/Li+"
+    np.testing.assert_allclose(trace.current_a, [2e-6, 3e-6])
+    np.testing.assert_equal(trace.source_rows, [2, 3])
+
+
 def test_current_label_with_density_unit_and_whitespace_annotation(tmp_path):
     source = tmp_path / "density.txt"
     source.write_text("Potential (V)  Current (mA cm⁻²)\n0.1 1\n0.2 2\n", encoding="utf8")

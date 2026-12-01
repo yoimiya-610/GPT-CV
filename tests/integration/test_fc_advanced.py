@@ -3,8 +3,9 @@ import json
 
 import numpy as np
 import pytest
+from openpyxl import Workbook
 
-from electrochem.core import CVInput, ReferenceCalibration, SWVData, TraceData, to_json
+from electrochem.core import CVInput, ImportConfig, ReferenceCalibration, SWVData, TraceData, read_trace, to_json
 from electrochem.fc import EvidenceState, FcStatus, ReferencedPotential, analyze_fc_peaks, convert_potential_to_fc
 from test_fc_basic import codes, sample, trace, wave
 
@@ -149,6 +150,58 @@ def test_swv_comparison_preserves_net_current_axis_and_optional_ambiguity():
     ambiguous = analyze_fc_peaks(sample(main, blank, swv_data=swv_for(main, peak=.007, extra=.047)))
     assert ambiguous.swv_comparison.state is EvidenceState.UNUSABLE
     assert len(ambiguous.diagnostics.cross_experiment.swv.peaks) == 2
+
+
+@pytest.mark.parametrize(("overrides", "finding", "expected"), [
+    ({"r_u_ohm": 100, "ir_compensation_status": "full", "instrument_compensation_ohm": 40},
+     "IR_METADATA_CONFLICT", EvidenceState.UNUSABLE),
+    ({"ir_compensation_fraction": .5}, "IR_METADATA_CONFLICT", EvidenceState.UNUSABLE),
+    ({"r_u_ohm": 100, "ir_compensation_status": "full", "instrument_compensation_ohm": 130},
+     "OVERCOMPENSATION_POSSIBLE", EvidenceState.UNUSABLE),
+    ({"r_u_ohm": 100, "ir_compensation_status": "full", "instrument_compensation_ohm": 100},
+     None, EvidenceState.SUPPORTED),
+])
+def test_swv_admission_validates_compensation_metadata(overrides, finding, expected):
+    main = dose_trace("main", 1.)
+    metadata = replace(main.trace.metadata, **overrides)
+    swv = swv_for(main, metadata=metadata)
+    result = analyze_fc_peaks(sample(main, trace("blank", 0), swv_data=swv))
+    assert result.swv_comparison.state is expected
+    diagnostics = result.diagnostics.cross_experiment.swv
+    assert diagnostics.peaks[0].potential_v == pytest.approx(.012, abs=.002)
+    assert finding in diagnostics.reasons if finding is not None else not diagnostics.reasons
+
+
+def test_workbook_tabs_admit_distinct_blank_and_repeat_but_reject_same_tab_copy(tmp_path):
+    path = tmp_path / "fc.xlsx"
+    primary = replace(dose_trace("primary", 1.), replicate_id="aliquot-1")
+    repeat = replace(dose_trace("repeat", 1., center=.013), replicate_id="aliquot-2")
+    blank = trace("blank", 0)
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    for item in (primary, repeat, blank):
+        sheet = workbook.create_sheet(item.trace_id)
+        sheet.append(("E/V", "programmed_potential_v", "I/A", "time/s"))
+        raw = item.trace
+        for row in zip(raw.potential_v, raw.programmed_potential_v, raw.current_a, raw.time_s):
+            sheet.append(tuple(map(float, row)))
+    workbook.save(path)
+    workbook.close()
+
+    def load(item):
+        config = ImportConfig(sheet_name=item.trace_id)
+        return replace(item, trace=read_trace(path, config, metadata=item.trace.metadata, synthetic=True))
+
+    primary, repeat, blank = map(load, (primary, repeat, blank))
+    copy = replace(load(primary), trace_id="copy", replicate_id="aliquot-3")
+    result = analyze_fc_peaks(CVInput(sample_id="S1", formulation_id="A", traces=(primary, repeat, copy), blank_cv=blank))
+    assert result.status is FcStatus.PASS and result.e_half_v == pytest.approx(.012, abs=.002)
+    admissions = {entry.trace_id: entry for entry in result.diagnostics.cross_experiment.admissions}
+    assert admissions["repeat"].comparable and admissions["blank"].comparable
+    assert "duplicate_acquisition_or_trace_id" in admissions["copy"].reasons
+    false_blank = replace(load(primary), trace_id="false-blank", fc_concentration_mm=0)
+    rejected = analyze_fc_peaks(sample(primary, false_blank))
+    assert rejected.e_half_v is None and "BLANK_MISMATCH" in codes(rejected)
 
 
 def test_calibrated_lto_conversion_preserves_voltage_scale_and_uncertainty_components():

@@ -190,6 +190,15 @@ class TraceData:
         return None if self.current_a is None else self.current_a * 1000
 
 
+def same_recorded_trace(left: TraceData, right: TraceData) -> bool:
+    """Check acquisition identity using the file, worksheet and retained rows."""
+    a, b = left.source, right.source
+    return left is right or bool(
+        a.sha256 and a.sha256 == b.sha256 and a.sheet_name == b.sheet_name
+        and np.array_equal(left.source_rows, right.source_rows)
+    )
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LSVInput:
     sample_id: str

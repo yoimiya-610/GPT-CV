@@ -60,13 +60,17 @@ def test_raw_sample_support_rejects_synthetic_interpolated_plateau():
     interpolated[-1] = False
     candidate = observation(x, y, interpolated=interpolated)
     assert reverse_tail(candidate, .10, ESWConfig()) is None
-    assert not forward_events(candidate, .10, ESWConfig())
+    events, unsupported, overshoot = forward_events(candidate, .10, ESWConfig())
+    assert not events
+    assert unsupported == pytest.approx((.0995,))
+    assert not overshoot
 
 
 def test_hysteresis_records_high_onset_and_low_exit_separately():
     x = np.linspace(0, .20, 201)
     y = np.interp(x, [.0, .03, .06, .12, .16, .20], [.0, .0, .2, .2, .0, .0])
-    event, = forward_events(observation(x, y), .10, ESWConfig())
+    (event,), unsupported, overshoot = forward_events(observation(x, y), .10, ESWConfig())
+    assert not unsupported and not overshoot
     assert event.significant and event.closes and event.crossing_observed
     assert event.start_x == pytest.approx(.045)
     assert event.end_x == pytest.approx(.146)

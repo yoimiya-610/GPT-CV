@@ -9,11 +9,12 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from electrochem.core import Direction, IRStatus, QCFlag, Severity
+from electrochem.core.models import same_recorded_trace
 
 from .charge import integrate_charge
 from .models import (
     ConditionCheck, CurrentMode, CycleComparison, CyclePeakComparison, ESWResult, ESWStatus, ESWWindowResult,
-    ReactionClass, ReactionEvent, ReactionPeak, WindowEstimate,
+    QualityGrade, ReactionClass, ReactionEvent, ReactionPeak, WindowEstimate,
 )
 
 
@@ -150,7 +151,7 @@ def _peak_height(peak: ReactionPeak) -> float | None:
 
 def compare_cycles(first: ESWResult, second: ESWResult) -> ESWResult:
     conditions = condition_check(first, second, within_cycles=True)
-    if _same_record(first, second):
+    if same_recorded_trace(first.diagnostics.prepared.trace, second.diagnostics.prepared.trace):
         conditions = replace(conditions, comparable=False, mismatches=(*conditions.mismatches, "same_recorded_scan"))
     flags = list(_condition_flags(conditions, "CYCLE"))
     comparisons = []
@@ -216,6 +217,13 @@ def _window(anodic: ESWResult, cathodic: ESWResult, *, first: bool) -> tuple[Win
     )
     censored = ((anodic.first_reaction_censored, cathodic.first_reaction_censored) if first
                 else (anodic.status is ESWStatus.CENSORED, cathodic.status is ESWStatus.CENSORED))
+    kind = "FIRST" if first else "SUSTAINED"
+    for value, is_censored, scan in zip(measured, censored, (anodic, cathodic)):
+        # A resolved first event is independent of genuinely limited tail coverage.
+        first_with_truncated_tail = (first and value is not None and scan.status is ESWStatus.INSUFFICIENT_TAIL
+                                     and not any(flag.severity is Severity.ERROR for flag in scan.qc_flags))
+        if (value is not None or is_censored) and scan.quality_grade is QualityGrade.FAIL and not first_with_truncated_tail:
+            return WindowEstimate(), QCFlag(f"WINDOW_{kind}_QUALITY_FAILED", "A contributing directional result failed the quality floor")
     endpoints = [
         value if value is not None else scan.censored_limit_v if is_censored else None
         for value, scan, is_censored in zip(measured, (anodic, cathodic), censored)
@@ -225,21 +233,13 @@ def _window(anodic: ESWResult, cathodic: ESWResult, *, first: bool) -> tuple[Win
     difference = endpoints[0] - endpoints[1]
     if any(censored):
         return WindowEstimate(lower_bound_v=difference, lower_bound_inclusive=False), None
-    if difference < 0:
-        kind = "FIRST" if first else "SUSTAINED"
+    epsilon = max(anodic.analysis_config.common.scan.potential_epsilon_v,
+                  cathodic.analysis_config.common.scan.potential_epsilon_v)
+    if difference <= epsilon:
         return WindowEstimate(), QCFlag(f"WINDOW_{kind}_BOUNDARIES_INVERTED",
                                         "Measured anodic and cathodic boundaries do not delimit a positive window",
                                         value=difference, unit="V")
     return WindowEstimate(width_v=difference), None
-
-
-def _same_record(first: ESWResult, second: ESWResult) -> bool:
-    left = first.diagnostics.prepared.trace
-    right = second.diagnostics.prepared.trace
-    return left is right or bool(
-        left.source.sha256 is not None and left.source.sha256 == right.source.sha256
-        and np.array_equal(left.source_rows, right.source_rows)
-    )
 
 
 def combine_window(anodic: ESWResult, cathodic: ESWResult) -> ESWWindowResult:
@@ -248,7 +248,7 @@ def combine_window(anodic: ESWResult, cathodic: ESWResult) -> ESWWindowResult:
     conditions = condition_check(anodic, cathodic, within_cycles=False)
     first_trace = anodic.diagnostics.prepared.trace
     second_trace = cathodic.diagnostics.prepared.trace
-    if _same_record(anodic, cathodic):
+    if same_recorded_trace(first_trace, second_trace):
         conditions = replace(conditions, comparable=False, mismatches=(*conditions.mismatches, "same_recorded_scan"))
     flags = list(_condition_flags(conditions, "WINDOW"))
     first = sustained = WindowEstimate()
@@ -256,6 +256,7 @@ def combine_window(anodic: ESWResult, cathodic: ESWResult) -> ESWWindowResult:
         first, first_flag = _window(anodic, cathodic, first=True)
         sustained, sustained_flag = _window(anodic, cathodic, first=False)
         flags.extend(flag for flag in (first_flag, sustained_flag) if flag is not None)
-        if first_trace.source.sha256 is not None and first_trace.source.sha256 == second_trace.source.sha256:
+        if (first_trace.source.sha256 is not None and first_trace.source.sha256 == second_trace.source.sha256
+                and first_trace.source.sheet_name == second_trace.source.sheet_name):
             flags.append(QCFlag("WINDOW_SHARED_SCAN_HISTORY", "Both branches share an acquisition and may have reaction history effects"))
     return ESWWindowResult(anodic, cathodic, conditions, first, sustained, tuple(flags))

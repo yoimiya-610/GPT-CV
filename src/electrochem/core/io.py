@@ -7,9 +7,12 @@ import hashlib
 import io
 import math
 import re
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+from unicodedata import normalize
+from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from openpyxl import load_workbook
@@ -19,8 +22,8 @@ from .config import TRACE_FIELDS, ImportConfig
 from .models import QCFlag, Severity, SourceInfo, TraceData, TraceError, TraceMetadata, UnitConversion
 
 _ALIASES = {
-    "potential": {"potential", "e", "ewe", "voltage", "ewe vs eref", "电位", "电压"},
-    "current": {"current", "i", "iwe", "total current", "电流", "总电流"},
+    "potential": {"potential", "e", "ewe", "voltage", "ewe vs eref", "working electrode potential", "电位", "电压"},
+    "current": {"current", "i", "iwe", "total current", "working electrode current", "电流", "总电流"},
     "current_density": {"current density", "j", "density", "电流密度"},
     "time": {"time", "t", "elapsed time", "时间"},
     "programmed_potential": {"programmed potential", "commanded potential", "set potential", "e set", "设定电位"},
@@ -42,7 +45,10 @@ _TRACE_ARGUMENTS = {
 }
 _DELIMITERS = (",", ";", "\t", "|", "whitespace")
 _ANNOTATION = re.compile(r"^(.+?)\s*[\[(]([^\[\]()]+)[\])]\s*$")
-_WHITESPACE_HEADER = re.compile(r"\S+(?:[ \t]+(?:\([^()]*\)|\[[^\[\]]*\]))?")
+_VOLTAGE_REFERENCE = re.compile(r"(\S+)\s+vs\.?\s+(.+)", re.IGNORECASE)
+_UNIT_TOKEN = re.compile(r"[A-Za-zµμ]+(?:[ /·_.]*(?:cm|m)\^?[²2⁻−-]+)*")
+_WHITESPACE_TOKEN = re.compile(r'''"[^"]*"|'[^']*'|\([^()]*\)|\[[^\[\]]*\]|[^\s()[\]]+''')
+_VOLTAGE_FIELDS = {"potential", "programmed_potential"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,14 +62,16 @@ def _error(code: str, message: str, *, row: int | None = None, column: str | Non
 
 
 def _name(text: str) -> str:
-    return " ".join(re.sub(r"[_-]", " ", text.casefold().strip()).split())
+    return " ".join(re.sub(r"[_-]", " ", text.casefold().strip().strip("<>")).split())
 
 
 def _unit(text: str) -> str:
-    text = text.casefold().replace("μ", "u").replace("µ", "u")
+    text = text.replace("μ", "u").replace("µ", "u")
     text = text.translate(str.maketrans({"²": "2", "⁻": "-", "−": "-", "^": "", "_": "/", "·": " "}))
     text = re.sub(r"\s+", "", text)
-    return re.sub(r"/?(cm|m)-2$", r"/\g<1>2", text)
+    text = re.sub(r"/?(cm|m)-2$", r"/\g<1>2", text)
+    # Accept the legacy lower-case electrical symbols while preserving SI prefixes.
+    return re.sub(r"^([munp]?)([VA])(?=/|$)", lambda match: match[1] + match[2].lower(), text)
 
 
 def _recognized_field(text: str) -> str | None:
@@ -76,6 +84,19 @@ def _field_with_unit(field: str | None, unit: str) -> str | None:
     return field
 
 
+def _unit_and_reference(field: str | None, annotation: str | None) -> tuple[str | None, str | None]:
+    if field in _VOLTAGE_FIELDS and annotation and (match := _VOLTAGE_REFERENCE.fullmatch(annotation)):
+        return match[1], match[2].strip()
+    return annotation, None
+
+
+def _suffixes(header: str) -> Iterator[tuple[str, str, str]]:
+    for match in reversed(tuple(re.finditer(r"[/_\s]", header))):
+        suffix = header[match.end():].strip()
+        if match.start() and suffix:
+            yield header[:match.start()], suffix, match[0]
+
+
 def _describe_header(header: str) -> tuple[str | None, str | None]:
     if match := _ANNOTATION.fullmatch(header):
         unit = match[2].strip()
@@ -84,25 +105,65 @@ def _describe_header(header: str) -> tuple[str | None, str | None]:
     if field is not None:
         return field, None
     # Allow both compact instrument styles such as Ewe/V and API-style headers.
-    for index, char in enumerate(header):
-        if char == "_" or char == "/" or char.isspace():
-            remainder = header[index + 1 :].strip()
-            field = _field_with_unit(_recognized_field(header[:index]), remainder)
-            if field and _unit(remainder) in _UNITS[field][1]:
-                return field, remainder
+    for name, suffix, separator in _suffixes(header):
+        field = _field_with_unit(_recognized_field(name), suffix)
+        unit, _ = _unit_and_reference(field, suffix)
+        if field and unit and (
+            _unit(unit) in _UNITS[field][1] or separator in "/_" and _UNIT_TOKEN.fullmatch(unit)
+        ):
+            return field, suffix
     return None, None
+
+
+def _mapped_annotation(header: str, field: str) -> str | None:
+    for _, suffix, separator in _suffixes(header):
+        unit, _ = _unit_and_reference(field, suffix)
+        if _unit(unit) in _UNITS[field][1] or separator == "/" and _UNIT_TOKEN.fullmatch(unit):
+            return suffix
+    return None
+
+
+def _whitespace_header(line: str, config: ImportConfig) -> tuple[str, ...]:
+    tokens = _WHITESPACE_TOKEN.findall(line)
+    headers = []
+    explicit = set(config.column_map.values())
+    max_words = max(len(label.split()) for label in (*explicit, *(alias for names in _ALIASES.values() for alias in names)))
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token.startswith(('"', "'")):
+            header, stop = token[1:-1], index + 1
+        else:
+            header, stop = token, index + 1
+            for limit in range(min(index + max_words + 1, len(tokens)), index, -1):
+                part = tokens[index:limit]
+                if any(item.startswith(('"', "'", "(", "[")) for item in part[:-1]):
+                    continue
+                label = " ".join(part)
+                if label in explicit or _recognized_field(label) or (
+                    part[-1].startswith(("(", "[")) and _describe_header(label)[0]
+                ):
+                    header, stop = label, limit
+                    break
+        if stop < len(tokens) and tokens[stop].startswith(("(", "[")):
+            header += f" {tokens[stop]}"
+            stop += 1
+        headers.append(header)
+        index = stop
+    return tuple(headers)
 
 
 def _is_blank(cells: tuple[Any, ...]) -> bool:
     return all(cell is None or (isinstance(cell, str) and not cell.strip()) for cell in cells)
 
 
-def _text_rows(content: str, delimiter: str, header_row: int) -> list[_Row]:
+def _text_rows(content: str, delimiter: str, config: ImportConfig) -> list[_Row]:
+    header_row = config.header_row
     lines = content.splitlines(keepends=True)
     if header_row > len(lines):
         return []
     if delimiter == "whitespace":
-        header = _Row(header_row, tuple(_WHITESPACE_HEADER.findall(lines[header_row - 1])))
+        header = _Row(header_row, _whitespace_header(lines[header_row - 1], config))
         return [header, *(
             _Row(number, tuple(line.split())) for number, line in enumerate(lines[header_row:], header_row + 1)
         )]
@@ -128,7 +189,7 @@ def _header_score(row: _Row, config: ImportConfig) -> int:
 
 def _read_text(content: str, config: ImportConfig) -> tuple[list[_Row], str]:
     if config.delimiter is not None:
-        return _text_rows(content, config.delimiter, config.header_row), config.delimiter
+        return _text_rows(content, config.delimiter, config), config.delimiter
     stream = io.StringIO(content, newline="")
     for _ in range(config.header_row - 1):
         stream.readline()
@@ -139,7 +200,7 @@ def _read_text(content: str, config: ImportConfig) -> tuple[list[_Row], str]:
     candidates = []
     for delimiter in _DELIMITERS:
         if delimiter == "whitespace":
-            cells = tuple(_WHITESPACE_HEADER.findall(first_line))
+            cells = _whitespace_header(first_line, config)
         else:
             if delimiter not in first_line:
                 continue
@@ -164,7 +225,7 @@ def _read_text(content: str, config: ImportConfig) -> tuple[list[_Row], str]:
     if len(explicit_delimiters) > 1:
         raise _error("AMBIGUOUS_DELIMITER", f"Possible delimiters: {explicit_delimiters!r}", row=config.header_row)
     delimiter = explicit_delimiters[0] if explicit_delimiters else "whitespace"
-    return _text_rows(content, delimiter, config.header_row), delimiter
+    return _text_rows(content, delimiter, config), delimiter
 
 
 def _read_workbook(content: bytes, config: ImportConfig) -> tuple[list[_Row], str]:
@@ -187,49 +248,80 @@ def _read_workbook(content: bytes, config: ImportConfig) -> tuple[list[_Row], st
             ]
         finally:
             workbook.close()
-    except (BadZipFile, InvalidFileException, OSError, KeyError) as error:
+    except (BadZipFile, InvalidFileException, OSError, KeyError, ParseError) as error:
         raise _error("INVALID_WORKBOOK", str(error)) from error
     return rows, name
 
 
 def _resolve_columns(
     headers: tuple[str, ...], config: ImportConfig
-) -> dict[str, tuple[int, UnitConversion]]:
-    indexes = {}
+) -> tuple[dict[str, tuple[int, UnitConversion]], dict[str, str]]:
+    explicit_indexes = {}
+    for field, header in config.column_map.items():
+        matches = [index for index, label in enumerate(headers) if label == header]
+        if not matches:
+            raise _error("COLUMN_NOT_FOUND", f"Configured column for {field} was not found",
+                         row=config.header_row, column=header)
+        if len(matches) != 1:
+            raise _error("AMBIGUOUS_COLUMN", f"Multiple columns match {field}", row=config.header_row, column=header)
+        if matches[0] in explicit_indexes.values():
+            raise _error("COLUMN_REUSED", "A column cannot supply multiple fields", row=config.header_row, column=header)
+        explicit_indexes[field] = matches[0]
+
+    reserved = set(explicit_indexes.values())
+    indexes, references = {}, {}
     descriptions = [_describe_header(header) for header in headers]
     for field in TRACE_FIELDS:
-        explicit = config.column_map.get(field)
-        if explicit is not None:
-            matches = [index for index, header in enumerate(headers) if header == explicit]
-            if not matches:
-                raise _error("COLUMN_NOT_FOUND", f"Configured column for {field} was not found",
-                             row=config.header_row, column=explicit)
+        if field in explicit_indexes:
+            matches = [explicit_indexes[field]]
         else:
-            matches = [index for index, (guess, _) in enumerate(descriptions) if guess == field]
+            matches = [index for index, (guess, _) in enumerate(descriptions) if guess == field and index not in reserved]
         if not matches:
             continue
         if len(matches) > 1:
             raise _error("AMBIGUOUS_COLUMN", f"Multiple columns match {field}", row=config.header_row)
         index = matches[0]
         header = headers[index]
-        if any(index == reserved for reserved, _ in indexes.values()):
-            raise _error("COLUMN_REUSED", "A column cannot supply multiple fields", row=config.header_row, column=header)
-        header_unit = descriptions[index][1]
+        guessed, annotation = descriptions[index]
+        if guessed is None and annotation is None and field in explicit_indexes:
+            annotation = _mapped_annotation(header, field)
+        header_unit, reference = _unit_and_reference(field, annotation)
+        if reference:
+            references[field] = reference
         override = config.units.get(field)
         target, factors = _UNITS[field]
         original = override if override is not None else header_unit
         if original is None:
             raise _error("UNIT_REQUIRED", f"Specify the measurement unit for {field}", row=config.header_row, column=header)
-        if _unit(original) not in factors:
-            raise _error("UNSUPPORTED_UNIT", f"Unsupported unit {original!r} for {field}", row=config.header_row, column=header)
-        if header_unit is not None and override is not None and factors.get(_unit(header_unit)) != factors[_unit(override)]:
+        for token in (header_unit, override):
+            if token is not None and _unit(token) not in factors:
+                raise _error("UNSUPPORTED_UNIT", f"Unsupported unit {token!r} for {field}", row=config.header_row, column=header)
+        if header_unit is not None and override is not None and factors[_unit(header_unit)] != factors[_unit(override)]:
             raise _error("UNIT_CONFLICT", "The configured unit conflicts with the column header",
                          row=config.header_row, column=header)
         indexes[field] = index, UnitConversion(field, header, original, target, factors[_unit(original)])
     if "potential" not in indexes or not ({"current", "current_density"} & indexes.keys()):
         raise _error("REQUIRED_COLUMNS_MISSING", "Potential and total current or current density are required",
                      row=config.header_row)
-    return indexes
+    return indexes, references
+
+
+def _reference_metadata(
+    metadata: TraceMetadata, references: dict[str, str], columns: dict[str, tuple[int, UnitConversion]], header_row: int,
+) -> TraceMetadata:
+    def normalized(label: str) -> str:
+        return " ".join(normalize("NFKC", label).casefold().split())
+
+    measured_reference = references.get("potential")
+    declared = metadata.reference_electrode or measured_reference
+    if declared is not None:
+        for field, reference in references.items():
+            if normalized(declared) != normalized(reference):
+                raise _error("REFERENCE_CONFLICT", f"Potential reference {reference!r} conflicts with {declared!r}",
+                             row=header_row, column=columns[field][1].source_column)
+    if metadata.reference_electrode is None and measured_reference is not None:
+        return replace(metadata, reference_electrode=measured_reference)
+    return metadata
 
 
 def _numeric(value: Any, decimal: str) -> tuple[float, str | None]:
@@ -271,14 +363,15 @@ def read_trace(
     else:
         encoding = config.encoding
         try:
-            content = payload.decode(encoding)
+            content = payload.decode(encoding).removeprefix("\ufeff")
         except (UnicodeError, LookupError) as error:
             raise _error("TEXT_DECODE_FAILED", str(error)) from error
         rows, delimiter = _read_text(content, config)
     if not rows or _is_blank(rows[0].cells):
         raise _error("HEADER_MISSING", "The configured header row is empty", row=config.header_row)
     headers = tuple("" if cell is None else str(cell).strip() for cell in rows[0].cells)
-    columns = _resolve_columns(headers, config)
+    columns, references = _resolve_columns(headers, config)
+    metadata = _reference_metadata(metadata or TraceMetadata(), references, columns, config.header_row)
     numeric = {field: [] for field in columns}
     raw_rows = []
     source_rows = []
@@ -308,6 +401,6 @@ def read_trace(
     )
     return TraceData(
         **{_TRACE_ARGUMENTS[field]: values for field, values in numeric.items()},
-        source_rows=source_rows, source=source, metadata=TraceMetadata() if metadata is None else metadata,
+        source_rows=source_rows, source=source, metadata=metadata,
         qc_flags=tuple(flags),
     )

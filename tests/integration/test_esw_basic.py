@@ -117,7 +117,9 @@ def test_terminal_single_sample_spike_cannot_fabricate_any_boundary():
     response = np.zeros_like(x)
     response[-1] = 2.0
     result = analyze_esw(lsv(x, response))
-    assert result.status is ESWStatus.CENSORED
+    assert result.status is ESWStatus.REVIEW
+    assert result.censored_limit_v is None
+    assert not result.first_reaction_censored
     assert result.first_onset_potential_v is None
     assert result.onset_potential_v is None
     assert not result.reaction_events

@@ -109,9 +109,11 @@ print(fc.status.value, fc.e_mid_candidate_v, fc.e_half_v)
 
 ## 导入与追溯
 
-- 支持 CSV、TXT、XLSX。文本可自动识别逗号、分号、制表符、竖线和空白分隔。紧凑表头如 `Ewe/mV`、`I (µA)`、`time_s` 和 `j (mA/cm²)` 可识别。无单位表头需要配置单位。多工作表文件需要明确工作表。
-- 非标准仪器列名用 `import_config.column_map` 映射，键为 `potential`、`current`、`current_density`、`time` 或 `programmed_potential`。可用 `units`、`header_row`、`sheet_name`、`encoding` 和 `decimal_separator` 声明导出细节。
-- `TraceData` 保存只读测量数组，`source` 保存原始数据单元格、文件哈希和单位换算，`source_rows` 保留原始行号。可通过 `to_serializable` 或 `to_json` 导出模型、中间结果与 QC，缺失数值表示为 `null`。
-- iR 补偿使用带符号总电流与剩余未补偿电阻。仪器折算电阻有明确记录时，可用 `instrument_compensation_ohm`。仅有密度时，需要工作电极几何面积才能恢复总电流。明显电位折返、重复电位或扫描跨度畸变会标记并保留导出轴供复核。
+- 支持 CSV、TXT、XLSX。文本可自动识别逗号、分号、制表符、竖线和空白分隔。支持 `Ewe/mV`、`<I>/µA`、`time_s`、`j (mA/cm²)` 和 `Potential (mV vs Li/Li+)` 等表头。无单位表头需要配置单位。多工作表文件需要明确工作表。
+- 非标准仪器列名用 `import_config.column_map` 映射，键为 `potential`、`current`、`current_density`、`time` 或 `programmed_potential`。可用 `units`、`header_row`、`sheet_name`、`encoding` 和 `decimal_separator` 声明导出细节。显式映射优先，表头中的单位和电位参比须与显式声明相符。SI 前缀区分大小写。
+- `TraceData` 保存只读测量数组，`source` 保存原始数据单元格、文件哈希、工作表和单位换算，`source_rows` 保留原始行号。可通过 `to_serializable` 或 `to_json` 导出模型、中间结果与 QC，缺失数值表示为 `null`。
+- iR 补偿使用带符号总电流与剩余未补偿电阻。仪器折算电阻 `instrument_compensation_ohm` 优先于部分补偿百分比。声明 `full` 且提供折算电阻时，两项电阻必须一致。仅有密度时，需要工作电极几何面积才能恢复总电流。明显电位折返、重复电位或扫描跨度畸变会标记并保留导出轴供复核。
 - 信号处理使用以 V 定义的窗口。等距区间用 Savitzky–Golay，非等距区间直接在测量坐标拟合局部多项式，导数相对于有符号电位。时间重置、有冲突的时间戳、轴断档和长缺口保留为分段。仅在测量电位明确、邻域支持足够时插补短缺测电流，插补标记与原始记录一起保留。
 - `fit_robust_line` 在调用方选定的静默区上估计背景和 MAD 噪声。`detect_peaks` 报告以 V 计的半突出度宽度。`refine_peak` 在原采样点上估计连续峰位，拟合不可靠时返回带 QC 的离散候选。
+
+与 Gemini-CV 的合成输入交叉验证命令与逐用例结果见[交叉验证记录](docs/cross_validation.md)。

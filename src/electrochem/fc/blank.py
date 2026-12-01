@@ -8,7 +8,7 @@ from unicodedata import normalize
 import numpy as np
 
 from electrochem.core import CVInput, CVTrace, Direction, QCFlag, Severity, detect_peaks, mad_sigma
-from electrochem.core.models import readonly_array
+from electrochem.core.models import readonly_array, same_recorded_trace
 
 from .config import FcConfig
 from .cycles import PreparedCV
@@ -17,12 +17,6 @@ from .models import BlankComparison, DifferentialCurve, FcCurve, PeakCandidate
 
 def _label(text: str | None) -> str:
     return " ".join(normalize("NFKC", text).casefold().split()) if text else ""
-
-
-def _same_acquisition(spiked: CVTrace, blank: CVTrace) -> bool:
-    left, right = spiked.trace, blank.trace
-    return left is right or bool(left.source.sha256 and left.source.sha256 == right.source.sha256
-                                 and np.array_equal(left.source_rows, right.source_rows))
 
 
 def compare_blank(
@@ -73,7 +67,7 @@ def compare_blank(
         missing.append("blank_fc_concentration")
     elif blank.fc_concentration_mm != 0:
         mismatch.append("blank_fc_concentration")
-    if _same_acquisition(spiked, blank):
+    if same_recorded_trace(spiked.trace, blank.trace):
         mismatch.append("shared_acquisition")
 
     numeric = (

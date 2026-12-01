@@ -24,7 +24,7 @@ from .background import select_background
 from .charge import add_event_charges
 from .comparison import combine_window, compare_cycles
 from .config import ESWConfig
-from .events import EventCandidate, Observation, TailCandidate, forward_events, quiet_width, reverse_tail
+from .events import EventCandidate, Observation, TailCandidate, forward_events, quiet_width, recurring_peaks, reverse_tail
 from .methods import add_auxiliary_estimates
 from .models import (
     BaselineCandidate,
@@ -205,6 +205,8 @@ def _event_results(
                 if peak.signal_value - max(np.interp(peak.potential_v - radius, x, y),
                                            np.interp(peak.potential_v + radius, x, y)) >= prominence
             ]
+            ripple = recurring_peaks(tuple(peaks), config.overlap_lookahead_v / 2)
+            peaks = [peak for peak in peaks if peak.potential_v not in ripple]
         truncated = False
         terminal_peak = bool(in_tail and not candidate.closes and any(
             peak.potential_v >= tail.start_x
@@ -250,6 +252,7 @@ def _event_results(
                 measured if mode is CurrentMode.TOTAL else None,
                 corrected if mode is CurrentMode.TOTAL else None,
                 peak.prominence, peak.width_v, None, recovery, None, reaction, flags,
+                source_index=int(observation.source_indices[peak.sample_index]),
             ))
         events.append(ReactionEvent(
             observation.segment_index, start_e, onset, end, end_e, candidate.above_width,
@@ -284,10 +287,13 @@ def _assess(
     forward_tail = None
     events = []
     flags = []
+    earliest_unsupported = None
+    filter_overshoot = False
     for index, observation in enumerate(observations):
-        candidates = forward_events(observation, threshold, config)
-        if not candidates and np.max(observation.y) >= threshold:
-            flags.append(QCFlag("UNSUPPORTED_THRESHOLD_EXCURSION", "Threshold excursion lacks independent measured support"))
+        candidates, unsupported, overshoot = forward_events(observation, threshold, config)
+        filter_overshoot |= overshoot
+        if unsupported and earliest_unsupported is None:
+            earliest_unsupported = unsupported[0]
         if candidates and index == 0 and prefix_observed:
             starts_reactive = candidates[0].significant and not candidates[0].crossing_observed
         if first_candidate is None:
@@ -307,7 +313,15 @@ def _assess(
             mode=mode, threshold=threshold, sigma=sigma, config=config,
         ))
 
-    first = first_candidate if trusted and first_in_prefix and not starts_reactive else None
+    if filter_overshoot:
+        flags.append(QCFlag("FILTER_ONLY_THRESHOLD_EXCURSION", "A smoothed threshold excursion has no corresponding raw rise",
+                            Severity.INFO))
+    if earliest_unsupported is not None:
+        flags.append(QCFlag("UNSUPPORTED_THRESHOLD_EXCURSION", "Threshold excursion lacks independent measured support",
+                            value=origin + sign * earliest_unsupported, unit="V"))
+    prior_excursion = (earliest_unsupported is not None and first_candidate is not None
+                       and earliest_unsupported < sign * (first_candidate - origin))
+    first = first_candidate if trusted and first_in_prefix and not starts_reactive and not prior_excursion else None
     onset = None
     disagreement = (
         region is not None and region.crossing_observed and forward_tail is not None
@@ -348,13 +362,14 @@ def _assess(
         status = ESWStatus.ALREADY_REACTIVE
     elif any(event.reaction_class is ReactionClass.PASSIVATION_LIKE for event in events):
         status = ESWStatus.PASSIVATION_LIKE
-    elif all(event.reaction_class is ReactionClass.LOCAL_PEAK for event in events):
+    elif earliest_unsupported is None and all(event.reaction_class is ReactionClass.LOCAL_PEAK for event in events):
         status = ESWStatus.CENSORED
         flags.append(QCFlag("CENSORED_NO_SUSTAINED_ONSET", "No terminal sustained onset is observed in the measured interval",
                             Severity.INFO))
     else:
         status = ESWStatus.REVIEW
-        flags.append(QCFlag("ESW_AMBIGUOUS_EVENT", "A prior event cannot be classified as recovered or terminal"))
+        if earliest_unsupported is None:
+            flags.append(QCFlag("ESW_AMBIGUOUS_EVENT", "A prior event cannot be classified as recovered or terminal"))
     return _Assessment(status, first, onset, first_candidate, forward_tail, region, tuple(events), tuple(flags))
 
 
@@ -437,6 +452,10 @@ def _analyze_threshold(lsv_input: LSVInput, config: ESWConfig) -> ESWResult:
             raw_result = ThresholdResult(raw_level, raw_level, mode, "uncorrected_current", raw.first, raw.onset, raw.status)
 
     flags.extend(assessment.flags)
+    events = tuple(replace(event, peaks=tuple(
+        replace(peak, source_row=int(trace.source_rows[peak.source_index])) if peak.source_index is not None else peak
+        for peak in event.peaks
+    )) for event in assessment.events)
     censored = assessment.status is ESWStatus.CENSORED
     limit = float(segments[-1].potential_v[-1]) if censored else None
     diagnostics = ESWDiagnostics(
@@ -451,8 +470,8 @@ def _analyze_threshold(lsv_input: LSVInput, config: ESWConfig) -> ESWResult:
         noise_sigma_ma_cm2=sigma if mode is CurrentMode.DENSITY else None,
         threshold_used_ma=threshold if mode is CurrentMode.TOTAL else None,
         noise_sigma_ma=sigma if mode is CurrentMode.TOTAL else None,
-        reaction_events=assessment.events,
-        localized_reaction_peaks=tuple(peak for event in assessment.events for peak in event.peaks),
+        reaction_events=events,
+        localized_reaction_peaks=tuple(peak for event in events for peak in event.peaks),
         sustained_reaction_region=assessment.tail if assessment.onset is not None else None,
         censored_limit_v=limit, censoring_direction="right" if censored else None,
         censoring_relation=(">" if sign > 0 else "<") if censored else None,
@@ -505,9 +524,9 @@ def _preprocessing_variants(result: ESWResult) -> tuple[BoundaryVariant, ...]:
 def _analyze_single(lsv_input: LSVInput, config: ESWConfig) -> ESWResult:
     result = _analyze_threshold(lsv_input, config)
     variants = _preprocessing_variants(result)
-    result = add_event_charges(result)
     result = add_auxiliary_estimates(result)
     result = check_peak_wall_overlap(result)
+    result = add_event_charges(result)
     return grade_result(add_uncertainty(result, variants))
 
 
