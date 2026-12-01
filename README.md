@@ -107,6 +107,14 @@ print(fc.status.value, fc.e_mid_candidate_v, fc.e_half_v)
 
 空白可比条件、基线模型及门控公式见 [Fc 方法说明](docs/fc_methods.md)。
 
+## 合成数据验收
+
+```powershell
+uv run --locked python -m electrochem.simulation.validate
+```
+
+命令生成参数化与独立物理模型的数据和真值清单，运行噪声与采样分辨率矩阵，写入 JSON 验收报告并分别生成 ESW 和 Fc 诊断图。可用 `--output-root` 指定输出目录，或用 `--no-datasets`、`--no-plots`、`--no-stress` 跳过相应产物。模型、误差定义、结果与适用范围见 [合成数据验收说明](docs/simulation_validation.md)。
+
 ## 导入与追溯
 
 - 支持 CSV、TXT、XLSX。文本可自动识别逗号、分号、制表符、竖线和空白分隔。紧凑表头如 `Ewe/mV`、`I (µA)`、`time_s` 和 `j (mA/cm²)` 可识别。无单位表头需要配置单位。多工作表文件需要明确工作表。
