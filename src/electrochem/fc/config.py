@@ -100,6 +100,35 @@ class FcConfig:
     identity_weights: tuple[float, ...] = (.35, .30, .15, .10, .05, .05)
     reference_quality_weights: tuple[float, ...] = (.20, .20, .25, .15, .10, .10)
 
+    identity_level2_cap: float = 0.95
+    identity_level3_cap: float = 1.0
+    minimum_concentration_coverage: float = 0.50
+    minimum_concentration_levels: int = 3
+    minimum_nonzero_concentration_levels: int = 2
+    minimum_concentration_span_mm: float = 0.50
+    concentration_minimum_r_squared: float = 0.90
+    concentration_maximum_residual_fraction: float = 0.15
+    concentration_peak_stability_v: float = 0.020
+    concentration_minimum_response_ma: float = 0.008
+    concentration_maximum_shape_change_fraction: float = 0.35
+
+    minimum_scan_rates: int = 3
+    minimum_scan_rate_span_ratio: float = 4.0
+    scan_rate_minimum_loo_gain_fraction: float = 0.15
+    scan_rate_minimum_model_difference_ma: float = 0.0005
+    scan_rate_exponent_confidence_fraction: float = 0.95
+    scan_rate_diffusion_target: float = 0.50
+    scan_rate_surface_target: float = 1.0
+    scan_rate_exponent_tolerance: float = 0.20
+    replicate_minimum_count: int = 2
+    level_match_relative_tolerance: float = 0.001
+    swv_peak_match_tolerance_v: float = 0.025
+    swv_peak_competition_tolerance_v: float = 0.040
+    swv_baseline_edge_fraction: float = 0.10
+    swv_minimum_prominence_ma_cm2: float = 0.005
+    uncertainty_filter_factors: tuple[float, ...] = (.75, 1.25)
+    numerical_uncertainty_warning_v: float = 0.005
+
     def __post_init__(self) -> None:
         if not isinstance(self.common, CommonConfig):
             raise ValueError("common must be a CommonConfig")
@@ -109,6 +138,8 @@ class FcConfig:
             raise ValueError("primary_trace_id must be a nonempty string")
         integers = {
             "baseline_minimum_points": 3, "baseline_decay_grid_points": 3, "blank_minimum_points": 3,
+            "minimum_concentration_levels": 3, "minimum_nonzero_concentration_levels": 2,
+            "minimum_scan_rates": 3, "replicate_minimum_count": 2,
         }
         if self.cycle_index is not None:
             integers["cycle_index"] = 1
@@ -116,7 +147,10 @@ class FcConfig:
             number = getattr(self, name)
             if type(number) is not int or number < lower:
                 raise ValueError(f"{name} must be an integer >= {lower}")
-        sequences = ("peak_fit_window_factors", "baseline_shoulder_factors", "identity_weights", "reference_quality_weights")
+        sequences = (
+            "peak_fit_window_factors", "baseline_shoulder_factors", "identity_weights", "reference_quality_weights",
+            "uncertainty_filter_factors",
+        )
         for name in sequences:
             object.__setattr__(self, name, tuple(getattr(self, name)))
         for item in fields(self):
@@ -129,7 +163,7 @@ class FcConfig:
             for number in values:
                 if isinstance(number, bool) or not isfinite(number) or number < 0 or number == 0 and not allow_zero:
                     raise ValueError(f"{name} contains an invalid number")
-                if ("fraction" in name and name != "baseline_shoulder_factors" or
+                if ("fraction" in name or
                     name.endswith(("_cap", "_score", "_coverage"))) and number > 1:
                     raise ValueError(f"{name} must not exceed one")
         if not 0 < self.peak_top_fraction < 1 or not self.baseline_shoulder_factors:
@@ -144,7 +178,17 @@ class FcConfig:
         if self.baseline_decay_time_min_s >= self.baseline_decay_time_max_s:
             raise ValueError("Decay time limits must be ordered")
         if not self.identity_level0_cap < self.identity_pass_score <= self.identity_level1_cap:
-            raise ValueError("The identity caps must allow only level 1 to pass in the basic analysis")
+            raise ValueError("The identity caps must allow levels 1 and higher to pass")
+        if not self.identity_level1_cap <= self.identity_level2_cap <= self.identity_level3_cap:
+            raise ValueError("Identity caps must increase with evidence level")
+        if not 0 < self.scan_rate_exponent_confidence_fraction < 1 or self.minimum_scan_rate_span_ratio <= 1:
+            raise ValueError("Scan-rate evidence needs a finite confidence level and nontrivial rate span")
+        if self.scan_rate_diffusion_target >= self.scan_rate_surface_target:
+            raise ValueError("Diffusion and surface exponent targets must be ordered")
+        if self.swv_peak_match_tolerance_v > self.swv_peak_competition_tolerance_v:
+            raise ValueError("The SWV competition window must contain the peak-match window")
+        if self.swv_baseline_edge_fraction >= 0.5:
+            raise ValueError("SWV background intervals may not meet in the middle of the sweep")
         if self.minimum_peak_snr >= self.preferred_peak_snr or self.peak_merge_tolerance_v > self.peak_match_tolerance_v:
             raise ValueError("Peak SNR and match tolerances must be ordered")
         for name in ("identity_weights", "reference_quality_weights"):

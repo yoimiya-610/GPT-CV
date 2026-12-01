@@ -269,10 +269,16 @@ class SWVData:
     frequency_hz: float
     amplitude_v: float
     step_v: float
+    formulation_id: str | None = None
+    fc_concentration_mm: float | None = None
 
     def __post_init__(self) -> None:
         if any(not isfinite(x) or x <= 0 for x in (self.frequency_hz, self.amplitude_v, self.step_v)):
             raise ValueError("SWV frequency, amplitude, and step must be finite and positive")
+        if self.fc_concentration_mm is not None and (
+            not isfinite(self.fc_concentration_mm) or self.fc_concentration_mm < 0
+        ):
+            raise ValueError("SWV Fc concentration in mmol/L must be finite and nonnegative")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

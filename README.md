@@ -1,6 +1,6 @@
 # 电化学数据自主分析引擎
 
-本项目面向锂电池电解液筛选，已实现公共数据处理、单向和双向表观 ESW 判别、质量控制，以及基于单条 CV 或空白加标对照的 Fc/Fc⁺ 基础分析。
+本项目面向锂电池电解液筛选，已实现公共数据处理、表观 ESW 判别和质量控制，以及 Fc/Fc⁺ 峰对归属、交叉验证与内标换算。
 
 ## 环境与测试
 
@@ -79,7 +79,7 @@ print(window.sustained.lower_bound_v, window.sustained.lower_bound_inclusive)
 
 拟合、峰电荷、质量门控和不确定度的具体定义见 [ESW 科学原理](docs/esw_methods.md)。
 
-## Fc/Fc⁺ 基础分析
+## Fc/Fc⁺ 分析
 
 ```python
 from electrochem.core import CVInput, CVTrace
@@ -99,9 +99,13 @@ fc = analyze_fc_peaks(CVInput(sample_id="S1", formulation_id="A", traces=(spiked
 print(fc.status.value, fc.e_mid_candidate_v, fc.e_half_v)
 ```
 
-`spiked_trace` 和 `blank_trace` 是分别读取的实测 `TraceData`，各自携带扫速、温度、电极、参比及 iR 元数据。示例中的浓度单位为 mmol/L，稀释分数和漂移上限应按实验记录填写。省略空白时可获得候选峰对、原始和校正中点及独立质量评分。正式 `e_half_v` 还需要合格的空白归属证据和稳定性、拟合、信噪及歧义检查。基础分析覆盖 Level 0 和 Level 1，浓度梯度、多扫速、SWV 及跨参比换算进入后续阶段。
+`spiked_trace` 和 `blank_trace` 是分别读取的实测 `TraceData`，各自携带扫速、温度、电极、参比及 iR 元数据。示例中的浓度单位为 mmol/L，稀释分数和漂移上限应按实验记录填写。单条 CV 可获得候选峰对、原始和校正中点及独立质量评分。正式 `e_half_v` 需要合格的空白或双分支浓度响应，以及稳定性、拟合、信噪和歧义检查。
 
-空白可比条件、基线模型及门控公式见 [Fc 基础方法](docs/fc_methods.md)。
+将同扫速的不同剂量放入 `CVInput.concentration_series`。同剂量多扫速及独立复测放入 `CVInput.traces`，独立复测使用不同的 `CVTrace.replicate_id`。指定 `FcConfig.primary_trace_id` 可固定发布内标所依据的轨迹。可选 `CVInput.swv_data` 提供 SWV 净峰位置证据。分析记录每条轨迹的实验条件可比性。
+
+通过质量门控后，可用 `convert_potential_to_fc` 换算带参比标识的标量或数组。同参比标尺须与 Fc 结果一致。使用 LTO 等其他参比时，Li/Li⁺ 跨参比换算需要同体系、带不确定度的 `ReferenceCalibration`。
+
+空白可比条件、基线模型及门控公式见 [Fc 方法说明](docs/fc_methods.md)。
 
 ## 导入与追溯
 

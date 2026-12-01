@@ -15,7 +15,7 @@ from electrochem.core.signal import PeakFit
 
 from .config import FcConfig
 
-CurveRole = Literal["spiked", "blank", "difference"]
+CurveRole = Literal["spiked", "blank", "difference", "concentration_response"]
 AxisBasis = Literal["exported", "ir_corrected"]
 
 
@@ -67,6 +67,10 @@ class EvidenceCoverage:
     qualified_blank: bool
     independent_stability_evidence: bool
     temporal_stability_verified: bool
+    qualified_concentration: bool = False
+    qualified_scan_rates: bool = False
+    qualified_independent_repeats: bool = False
+    qualified_swv: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +218,8 @@ class PeakPairCandidate:
     reference_quality_score: float | None
     scores: FcScoreBreakdown
     qc_flags: tuple[QCFlag, ...]
+    evidence_level: int = 0
+    cross_validation: CrossValidation | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +230,11 @@ class FcUncertainty:
     repeated_cycle_midpoint_span_v: float | None
     known_reference_drift_bound_v: float | None
     unresolved_sources: tuple[str, ...]
+    filter_midpoint_sensitivity_v: float | None = None
+    independent_midpoint_range_v: float | None = None
+    scan_rate_midpoint_range_v: float | None = None
+    shared_ru_component_v: float | None = None
+    concentration_regression_rmse_ma: float | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -246,6 +257,7 @@ class FcDiagnostics:
     temperature_assumed: bool
     uncertainty: FcUncertainty | None
     raw_axis_peaks: tuple[PeakCandidate, ...] = ()
+    cross_experiment: CrossExperimentDiagnostics | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -282,9 +294,169 @@ class FcResult:
     top_candidates: tuple[PeakPairCandidate, ...] = ()
     all_candidates: tuple[PeakPairCandidate, ...] = ()
     score_breakdown: FcScoreBreakdown | None = None
-    concentration_fit_results: dict | None = None
+    concentration_fit_results: ConcentrationEvidence | None = None
     randles_sevcik_r2: float | None = None
     scan_rate_exponent: float | None = None
-    scan_rate_fit_results: dict | None = None
-    swv_comparison: dict | None = None
+    scan_rate_fit_results: ScanRateEvidence | None = None
+    swv_comparison: SWVEvidence | None = None
     recommended_action: dict | None = None
+    e_li_vs_fc_v: float | None = None
+    li_referenced_calibration_uncertainty_v: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LinearRegression:
+    slope: float
+    intercept: float
+    r_squared: float | None
+    rmse: float
+    loo_rmse: float | None
+    slope_standard_error: float | None
+    n_levels: int
+
+
+@dataclass(frozen=True, slots=True)
+class TraceAdmission:
+    trace_id: str
+    concentration_mm: float | None
+    scan_rate_v_s: float | None
+    replicate_id: str | None
+    comparable: bool
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ConcentrationProfile:
+    direction: Direction
+    potential_v: FloatArray
+    concentrations_mm: tuple[float, ...]
+    trace_groups: tuple[tuple[str, ...], ...]
+    current_by_concentration_ma: tuple[FloatArray, ...]
+    intercept_ma: FloatArray
+    slope_ma_per_mm: FloatArray
+    rmse_ma: FloatArray
+    r_squared: FloatArray
+    response_peaks: tuple[PeakCandidate, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ConcentrationPoint:
+    concentration_mm: float
+    trace_ids: tuple[str, ...]
+    peak_current_ma: float | None
+    peak_potential_v: float | None
+    half_peak_width_v: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class ConcentrationBranchFit:
+    direction: Direction
+    points: tuple[ConcentrationPoint, ...]
+    peak_fit: LinearRegression | None
+    fixed_potential_fit: LinearRegression | None
+    response_peak_v: float | None
+    peak_potential_span_v: float | None
+    relative_shape_change: float | None
+    state: EvidenceState
+    matrix_interaction: bool
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ConcentrationEvidence:
+    state: EvidenceState
+    score: float | None
+    anodic: ConcentrationBranchFit | None
+    cathodic: ConcentrationBranchFit | None
+    qc_flags: tuple[QCFlag, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ScanRatePoint:
+    scan_rate_v_s: float
+    trace_ids: tuple[str, ...]
+    anodic_current_ma: float
+    cathodic_current_ma: float
+    midpoint_v: float
+    delta_ep_v: float
+    current_ratio: float
+
+
+@dataclass(frozen=True, slots=True)
+class ScanRateBranchFit:
+    diffusion: LinearRegression | None
+    surface: LinearRegression | None
+    exponent: float | None
+    exponent_range: tuple[float, float] | None
+    power_coefficient: float | None
+    power_current_rmse_ma: float | None
+    preferred_model: Literal["diffusion", "surface", "unresolved"]
+
+
+@dataclass(frozen=True, slots=True)
+class ScanRateEvidence:
+    state: EvidenceState
+    points: tuple[ScanRatePoint, ...]
+    anodic: ScanRateBranchFit | None
+    cathodic: ScanRateBranchFit | None
+    midpoint_span_v: float | None
+    delta_ep_span_v: float | None
+    current_ratio_span: float | None
+    qc_flags: tuple[QCFlag, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReplicateEvidence:
+    state: EvidenceState
+    replicate_ids: tuple[str, ...]
+    trace_ids: tuple[str, ...]
+    midpoints_v: tuple[float, ...]
+    midpoint_span_v: float | None
+    maximum_relative_peak_current_change: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class SWVPeak:
+    potential_v: float
+    net_peak_value: float
+    prominence: float
+    width_v: float
+    continuous_fit: bool
+    background_corrected_net_value: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SWVDiagnostics:
+    provided: bool
+    compatible: bool
+    frequency_hz: float | None
+    amplitude_v: float | None
+    step_v: float | None
+    unit: Literal["mA", "mA/cm²"] | None
+    coverage_intervals_v: tuple[tuple[float, float], ...]
+    peaks: tuple[SWVPeak, ...]
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SWVEvidence:
+    state: EvidenceState
+    selected_peak: SWVPeak | None
+    delta_from_cv_midpoint_v: float | None
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class CrossExperimentDiagnostics:
+    admissions: tuple[TraceAdmission, ...]
+    concentration_profiles: tuple[ConcentrationProfile, ...]
+    concentration_assisted_peaks: tuple[PeakCandidate, ...]
+    swv: SWVDiagnostics
+
+
+@dataclass(frozen=True, slots=True)
+class CrossValidation:
+    concentration: ConcentrationEvidence
+    scan_rate: ScanRateEvidence
+    independent_repeats: ReplicateEvidence
+    swv: SWVEvidence

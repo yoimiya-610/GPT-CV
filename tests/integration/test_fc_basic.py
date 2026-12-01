@@ -21,12 +21,13 @@ def trace(
     forward = np.linspace(lower, upper, round((upper - lower) / step) + 1)
     potential = np.r_[forward, forward[-2::-1]]
     direction = np.r_[np.ones(forward.size), -np.ones(forward.size - 1)]
-    elapsed = np.maximum(0., (upper - potential) / .05)
     metadata = metadata or TraceMetadata(
         reference_electrode="Li/Li+", reference_scale_id="ref-01", electrode_material="Pt",
         electrode_area_cm2=.2, scan_rate_v_s=.05, temperature_k=298.15,
         sample_state="matched fresh aliquots", electrode_preparation="polished", r_u_ohm=0., ir_compensation_status="none",
     )
+    scan_rate = metadata.scan_rate_v_s or .05
+    elapsed = np.maximum(0., (upper - potential) / scan_rate)
     grids, signals = [], []
     rng = np.random.default_rng(98031)
     for cycle in range(cycles):
@@ -52,7 +53,7 @@ def trace(
         reference_drift_bound_v=drift_bound,
         trace=TraceData.from_measurements(
             potential_v=raw, programmed_potential_v=interface, current_ma=measured,
-            time_s=np.arange(interface.size) * (forward[1] - forward[0]) / .05 if time else None,
+            time_s=np.arange(interface.size) * (forward[1] - forward[0]) / scan_rate if time else None,
             metadata=metadata, source=SourceInfo(synthetic=True),
         ),
     )

@@ -82,3 +82,32 @@ minimum_identity_coverage: 0.45
 minimum_reference_quality_coverage: 0.55
 identity_weights: [0.35, 0.30, 0.15, 0.10, 0.05, 0.05]
 reference_quality_weights: [0.20, 0.20, 0.25, 0.15, 0.10, 0.10]
+
+identity_level2_cap: 0.95
+identity_level3_cap: 1.0
+minimum_concentration_coverage: 0.50
+minimum_concentration_levels: 3
+minimum_nonzero_concentration_levels: 2
+minimum_concentration_span_mm: 0.50
+concentration_minimum_r_squared: 0.90
+concentration_maximum_residual_fraction: 0.15
+concentration_peak_stability_v: 0.020
+concentration_minimum_response_ma: 0.008
+concentration_maximum_shape_change_fraction: 0.35
+
+minimum_scan_rates: 3
+minimum_scan_rate_span_ratio: 4.0
+scan_rate_minimum_loo_gain_fraction: 0.15
+scan_rate_minimum_model_difference_ma: 0.0005
+scan_rate_exponent_confidence_fraction: 0.95
+scan_rate_diffusion_target: 0.50
+scan_rate_surface_target: 1.0
+scan_rate_exponent_tolerance: 0.20
+replicate_minimum_count: 2
+level_match_relative_tolerance: 0.001
+swv_peak_match_tolerance_v: 0.025
+swv_peak_competition_tolerance_v: 0.040
+swv_baseline_edge_fraction: 0.10
+swv_minimum_prominence_ma_cm2: 0.005
+uncertainty_filter_factors: [0.75, 1.25]
+numerical_uncertainty_warning_v: 0.005

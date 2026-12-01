@@ -9,12 +9,16 @@ from scipy.constants import R, physical_constants
 
 from electrochem.core import CVInput, CVTrace, Direction, QCFlag, Severity
 
+from .concentration import evaluate_concentration
 from .config import FcConfig
 from .cycles import PreparedCV
+from .experiments import ExperimentTrace
+from .kinetics import evaluate_replicates, evaluate_scan_rates
 from .models import (
-    BlankComparison, BlankPeakEvidence, CyclePeakEvidence, DifferentialCurve, EvidenceScore, EvidenceState, FcScoreBreakdown,
-    PeakCandidate, PeakPairCandidate, ScoreItem,
+    BlankComparison, BlankPeakEvidence, ConcentrationProfile, CrossValidation, CyclePeakEvidence, DifferentialCurve,
+    EvidenceScore, EvidenceState, FcScoreBreakdown, PeakCandidate, PeakPairCandidate, ScoreItem, SWVDiagnostics,
 )
+from .swv import evaluate_swv
 
 FARADAY_C_PER_MOL = physical_constants["Faraday constant"][0]
 
@@ -31,6 +35,11 @@ class PairContext:
     neighboring_peaks: dict[int, tuple[PeakCandidate, ...]]
     temperature_k: float
     config: FcConfig
+    experiments: tuple[ExperimentTrace, ...]
+    concentration_groups: tuple[tuple[float, tuple[ExperimentTrace, ...]], ...]
+    concentration_profiles: tuple[ConcentrationProfile, ...]
+    concentration_supplied: bool
+    swv: SWVDiagnostics
 
 
 def _clip(value: float) -> float:
@@ -176,7 +185,7 @@ def _score(items: tuple[ScoreItem, ...], cap: float, reasons: tuple[str, ...] = 
 
 
 def _identity(delta: float, midpoint: float, support: BlankPeakEvidence, cycles: CyclePeakEvidence,
-              context: PairContext) -> EvidenceScore:
+              cross: CrossValidation, level: int, context: PairContext) -> EvidenceScore:
     cfg = context.config
     w = cfg.identity_weights
     score_blank = None
@@ -197,22 +206,31 @@ def _identity(delta: float, midpoint: float, support: BlankPeakEvidence, cycles:
         if cycles.maximum_relative_current_change is not None and cycles.maximum_background_change_ma is not None:
             repeatability *= _clip(2 - cycles.maximum_relative_current_change / cfg.cycle_current_change_fraction)
             repeatability *= _clip(2 - cycles.maximum_background_change_ma / cfg.cycle_background_change_ma)
+    repeats = cross.independent_repeats
+    if repeats.midpoint_span_v is not None and repeats.maximum_relative_peak_current_change is not None:
+        repeatability = exp(-.5 * (repeats.midpoint_span_v / cfg.cycle_peak_match_tolerance_v) ** 2)
+        repeatability *= _clip(2 - repeats.maximum_relative_peak_current_change / cfg.cycle_current_change_fraction)
+    swv = cross.swv
+    swv_score = (1 - .5 * abs(swv.delta_from_cv_midpoint_v) / cfg.swv_peak_match_tolerance_v
+                 if swv.state is EvidenceState.SUPPORTED else 0.0 if swv.state is EvidenceState.CONTRADICTED else None)
+    concentration = cross.concentration
     items = (
-        _item("concentration", w[0], None, "Concentration regression is outside basic Fc analysis",
-              unusable=bool(context.sample.concentration_series)),
+        ScoreItem("concentration", w[0], concentration.state, concentration.score,
+                  "Matched two-branch peak and common-grid concentration response"),
         ScoreItem("blank_difference", w[1], support.state, score_blank, support.reason),
         _item("peak_pair", w[2], 1.0 if delta > 0 else 0.0, "Compatible scan order and signed peak separation"),
         _item("cycle_repeatability", w[3], repeatability,
-              "Reappearance, peak current and background agreement in adjacent cycles",
-              unusable=bool(context.neighboring_peaks)),
+              "Matched independent repeats when available, otherwise adjacent-cycle evidence",
+              unusable=bool(context.neighboring_peaks) or repeats.state is EvidenceState.UNUSABLE),
         _item("potential_prior", w[4], prior, "Optional interval-distance prior"),
-        _item("swv", w[5], None, "SWV cross-validation is outside basic Fc analysis",
-              unusable=context.sample.swv_data is not None),
+        ScoreItem("swv", w[5], swv.state, None if swv_score is None else _clip(swv_score), swv.reason),
     )
     reasons = []
-    if support.state is not EvidenceState.SUPPORTED:
-        reasons.append("A qualified two-sided blank response is required")
-    cap = cfg.identity_level1_cap if support.state is EvidenceState.SUPPORTED else cfg.identity_level0_cap
+    if level == 0:
+        reasons.append("A qualified two-sided blank or concentration response is required")
+    if concentration.state is EvidenceState.CONTRADICTED:
+        reasons.append("Measured concentration response conflicts with attribution")
+    cap = (cfg.identity_level0_cap, cfg.identity_level1_cap, cfg.identity_level2_cap, cfg.identity_level3_cap)[level]
     return _score(items, cap, tuple(reasons))
 
 
@@ -226,20 +244,24 @@ def _reference_drift_bound(context: PairContext) -> float | None:
     return max((value for value in observations if value is not None), default=None)
 
 
-def stability_evidence(cycles: CyclePeakEvidence, context: PairContext) -> tuple[float | None, bool]:
+def stability_evidence(cycles: CyclePeakEvidence, context: PairContext, cross: CrossValidation) -> tuple[float | None, bool]:
     drift = _reference_drift_bound(context)
-    span = cycles.midpoint_span_v
-    evidence = max((number for number in (drift, span) if number is not None), default=None)
+    independent_span = cross.independent_repeats.midpoint_span_v
+    scan_span = cross.scan_rate.midpoint_span_v
+    evidence = max((number for number in (drift, cycles.midpoint_span_v, independent_span, scan_span)
+                    if number is not None), default=None)
     stable = evidence is not None and evidence <= context.config.midpoint_stability_target_v and (
         cycles.stable is True or context.spike.reference_drift_bound_v is not None
+        or cross.independent_repeats.state is EvidenceState.SUPPORTED
+        or cross.scan_rate.state is EvidenceState.SUPPORTED
     )
-    if cycles.stable is False:
+    if cycles.stable is False or cross.independent_repeats.state is EvidenceState.CONTRADICTED:
         stable = False
     return evidence, stable
 
 
 def _quality(a: PeakCandidate, c: PeakCandidate, delta: float | None, ratio: float | None, theoretical_half: float,
-             cycles: CyclePeakEvidence, context: PairContext) -> EvidenceScore:
+             cycles: CyclePeakEvidence, cross: CrossValidation, context: PairContext) -> EvidenceScore:
     cfg = context.config
     w = cfg.reference_quality_weights
     temperature_scale = context.temperature_k / cfg.default_temperature_k
@@ -248,7 +270,7 @@ def _quality(a: PeakCandidate, c: PeakCandidate, delta: float | None, ratio: flo
     )))
     symmetry = None if ratio is None else _score_band(ratio, cfg.instability_ratio_threshold, cfg.current_ratio_preferred_low,
                                                      cfg.current_ratio_preferred_high, cfg.maximum_reference_current_ratio)
-    stability, verified = stability_evidence(cycles, context)
+    stability, verified = stability_evidence(cycles, context, cross)
     stability_score = None if stability is None else _clip(2 - stability / cfg.midpoint_stability_target_v)
     fit_values = []
     for peak in (a, c):
@@ -268,8 +290,10 @@ def _quality(a: PeakCandidate, c: PeakCandidate, delta: float | None, ratio: flo
         _item("midpoint_stability", w[2], stability_score, "Measured adjacent-cycle midpoint or independent reference drift"),
         _item("peak_fit_and_snr", w[3], min(fit_values) if len(fit_values) == 2 else None,
               "Measured support for continuous positions of both peaks", unusable=True),
-        _item("scan_rate_dependence", w[4], None, "Multi-scan-rate modeling is outside basic Fc analysis",
-              unusable=len(context.sample.traces) > 1),
+        ScoreItem("scan_rate_dependence", w[4], cross.scan_rate.state,
+                  1.0 if cross.scan_rate.state is EvidenceState.SUPPORTED
+                  else 0.0 if cross.scan_rate.state is EvidenceState.CONTRADICTED else None,
+                  "Two-branch diffusion versus surface model comparison"),
         _item("half_peak_width", w[5], min(half_scores) if len(half_scores) == 2 else None,
               "Rising-side half-width relative to a reversible one-electron reference", unusable=True),
     )
@@ -350,13 +374,32 @@ def make_pairs(peaks: tuple[PeakCandidate, ...], context: PairContext) -> tuple[
             if cycles.midpoint_span_v is not None and cycles.midpoint_span_v > cfg.midpoint_stability_target_v:
                 flags.append(QCFlag("FC_CYCLE_MIDPOINT_DRIFT", "The paired midpoint shifts between adjacent cycles",
                                     value=cycles.midpoint_span_v, unit="V"))
-            identity = _identity(delta, midpoint, blank, cycles, context)
-            quality = _quality(a, c, corr_delta, ratio, 2.20 * theoretical_unit, cycles, context)
+            cross = CrossValidation(
+                evaluate_concentration(a, c, context.concentration_groups, context.concentration_profiles,
+                                       context.concentration_supplied, cfg),
+                evaluate_scan_rates(a, c, context.experiments, cfg),
+                evaluate_replicates(a, c, context.experiments, cfg),
+                evaluate_swv(midpoint, context.swv, cfg),
+            )
+            level = int(blank.state is EvidenceState.SUPPORTED)
+            if cross.concentration.state is EvidenceState.SUPPORTED:
+                level = 2
+                if (cross.scan_rate.state is EvidenceState.SUPPORTED
+                        and cross.independent_repeats.state is EvidenceState.SUPPORTED):
+                    level = 3
+            identity = _identity(delta, midpoint, blank, cycles, cross, level, context)
+            quality = _quality(a, c, corr_delta, ratio, 2.20 * theoretical_unit, cycles, cross, context)
+            flags.extend((*cross.concentration.qc_flags, *cross.scan_rate.qc_flags))
+            if cross.independent_repeats.state is EvidenceState.CONTRADICTED:
+                flags.append(QCFlag("FC_REPLICATE_DISAGREEMENT", "Independent replicates differ in midpoint or peak current"))
+            if cross.swv.state is EvidenceState.CONTRADICTED:
+                flags.append(QCFlag("SWV_PEAK_MISMATCH", cross.swv.reason))
             pairs.append(PeakPairCandidate(
                 f"{a.peak_id}|{c.peak_id}", a, c, raw_midpoint, corrected_midpoint, midpoint, raw_delta, corr_delta,
                 ir_shift, ratio, _nicholson(a, c, delta, context, isolated), 2.22 * theoretical_unit, 2.20 * theoretical_unit,
                 blank, cycles, identity.score, quality.score, FcScoreBreakdown(identity, quality),
                 tuple(dict.fromkeys((*flags, *blank_flags))),
+                evidence_level=level, cross_validation=cross,
             ))
     return tuple(sorted(pairs, key=_rank))
 
