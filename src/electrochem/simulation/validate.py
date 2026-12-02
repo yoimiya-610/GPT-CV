@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict
 from itertools import product
+import json
 import platform
 from pathlib import Path
 from typing import Iterable
@@ -116,6 +117,15 @@ def run_validation(
         },
         "by_model_level": {level: summarize(row for row in records if row.level == level) for level in ("A", "B")},
     })
+    if write_data:
+        dataset_file = root / "data" / "synthetic" / "dataset.json"
+        dataset_file.parent.mkdir(parents=True, exist_ok=True)
+        entries = []
+        for item in artifacts.values():
+            manifest = json.loads((root / item["manifest"]).read_text(encoding="utf-8"))
+            entries.append(manifest["analysis_input"])
+        dataset_file.write_text(to_json({"schema_version": 1, "samples": entries}) + "\n", encoding="utf-8")
+        report["dataset_manifest"] = _relative(root, dataset_file)
     if include_stress:
         outcomes, failures = evaluate_cases(_stress_cases())
         stratified = []

@@ -9,6 +9,8 @@ uv run --locked python -m electrochem.simulation.validate
 
 默认共运行 46 个基准场景和 54 个压力场景。基准输入 CSV、含 SHA-256 的清单、生成参数和真值位于 `data/synthetic/`。`outputs/reports/synthetic_validation.json` 记录逐场景判定、误差、覆盖率、运行时间和适用的验收结果。诊断 PNG 位于 `outputs/esw_diagnostics/` 与 `outputs/fc_diagnostics/`，每类 8 张。绘图接口也支持 SVG、PDF、灰阶和自定义 DPI。
 
+数据导出还生成 `data/synthetic/dataset.json`，供 `electrochem dataset` 读回 CSV 并运行平台流程。原始真值仍在各场景的独立清单中。
+
 ## 生成模型与真值
 
 **Level A** 使用参数化构造，默认种子为 42。20 个 ESW 场景覆盖两侧扫描、局部反应峰、反应壁、平台、钝化、噪声、缺测、iR 和采样异常。21 个 Fc 场景覆盖竞争峰、空白及浓度证据、扩散和表面扫速模型、化学不稳定、漂移、iR、采样和参比标定缺失。每个场景保留独立的无噪声曲线或峰位定义，以及预期发布状态和关键质量控制标记。

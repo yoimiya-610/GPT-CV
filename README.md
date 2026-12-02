@@ -115,6 +115,15 @@ uv run --locked python -m electrochem.simulation.validate
 
 命令生成参数化与独立物理模型的数据和真值清单，运行噪声与采样分辨率矩阵，写入 JSON 验收报告并分别生成 ESW 和 Fc 诊断图。可用 `--output-root` 指定输出目录，或用 `--no-datasets`、`--no-plots`、`--no-stress` 跳过相应产物。模型、误差定义、结果与适用范围见 [合成数据验收说明](docs/simulation_validation.md)。
 
+## 批量分析与导出
+
+```powershell
+uv run --locked electrochem esw sweep.csv --direction anodic --metadata trace.yaml --diagnostics
+uv run --locked electrochem dataset experiment.yaml --format json --format csv --format xlsx --plot-format svg
+```
+
+批量命令保留每个样品的 JSON 证据、配置、源文件哈希、QC 和补充实验建议，支持选择 JSON、CSV 和 Excel 批量汇总以及 PNG、SVG 和 PDF 诊断图。样品读取或分析失败后，批次继续处理其他样品。数据集清单、Python API、退出码和实测参数校准见 [批量分析与平台集成](docs/platform.md)。
+
 ## 导入与追溯
 
 - 支持 CSV、TXT、XLSX。文本可自动识别逗号、分号、制表符、竖线和空白分隔。紧凑表头如 `Ewe/mV`、`I (µA)`、`time_s` 和 `j (mA/cm²)` 可识别。无单位表头需要配置单位。多工作表文件需要明确工作表。
