@@ -4,7 +4,7 @@ import json
 import numpy as np
 import pytest
 
-from electrochem.core import CVInput, ReferenceCalibration, SWVData, TraceData, to_json
+from electrochem.core import CVInput, ReferenceCalibration, SWVData, SourceInfo, TraceData, to_json
 from electrochem.fc import EvidenceState, FcStatus, ReferencedPotential, analyze_fc_peaks, convert_potential_to_fc
 from test_fc_basic import codes, sample, trace, wave
 
@@ -25,6 +25,7 @@ def swv_for(primary, *, peak=.012, metadata=None, extra=None):
         current += .10 * np.exp(-.5 * ((potential - extra) / .010)**2)
     net = TraceData.from_measurements(
         potential_v=potential, current_ma=current, metadata=metadata or primary.trace.metadata,
+        source=SourceInfo(synthetic=True),
     )
     return SWVData(net_current_trace=net, frequency_hz=25, amplitude_v=.025, step_v=.002,
                    formulation_id="A", fc_concentration_mm=1)
@@ -105,6 +106,18 @@ def test_level_3_combines_measured_dose_rate_and_independent_repeat_evidence():
     serialized = json.loads(to_json(result))
     assert serialized["concentration_fit_results"]["state"] == "SUPPORTED"
     assert len(serialized["scan_rate_fit_results"]["points"]) == 3
+
+
+def test_swv_rejects_a_different_origin_and_unverified_full_compensation():
+    primary = dose_trace("main", 1.)
+    ideal = swv_for(primary)
+    mixed_scope = replace(ideal, net_current_trace=replace(ideal.net_current_trace, source=SourceInfo(synthetic=False)))
+    conflicting = swv_for(primary, metadata=replace(primary.trace.metadata, r_u_ohm=100,
+                                                    ir_compensation_status="full", instrument_compensation_ohm=40))
+    for supplied, reason in ((mixed_scope, "data_origin"), (conflicting, "verified_axis_without_net_current_ir")):
+        result = analyze_fc_peaks(sample(primary, trace("blank", 0), swv_data=supplied))
+        assert result.swv_comparison.state is EvidenceState.UNUSABLE
+        assert reason in result.diagnostics.cross_experiment.swv.reasons
 
 
 def test_two_rates_abstain_and_strong_surface_evidence_blocks_reference_only():

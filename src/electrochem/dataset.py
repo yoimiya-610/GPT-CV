@@ -7,18 +7,16 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from .batch import AnalysisInput, TraceProvenance, trace_provenance
 from .core import (
     BlankReferenceAlignment, CVInput, CVTrace, Direction, ImportConfig, LSVInput, ReferenceCalibration, SWVData,
     TraceData, TraceMetadata, read_trace,
 )
+from .core.config import read_yaml
 
 
 def read_mapping(path: str | Path) -> dict:
-    with Path(path).open(encoding="utf-8-sig") as stream:
-        return _mapping(yaml.safe_load(stream), f"Contents of {path}")
+    return _mapping(read_yaml(path), f"Contents of {path}")
 
 
 def _mapping(value: Any, label: str) -> dict:

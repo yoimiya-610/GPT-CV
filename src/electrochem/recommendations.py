@@ -54,7 +54,8 @@ def _esw_step(result: ESWResult, constraints: ExperimentConstraints) -> Experime
     config = result.analysis_config
     if status is ESWStatus.BOUNDARY_OBSERVED and result.quality_grade is QualityGrade.PASS:
         return _complete("The apparent stability boundary passed quality checks.", constraints)
-    if flags & {"HIGH_IR_DROP", "IR_AXIS_DISTORTED", "IR_METADATA_CONFLICT", "OVERCOMPENSATION_POSSIBLE"}:
+    if flags & {"HIGH_IR_DROP", "IR_AXIS_DISTORTED", "IR_METADATA_CONFLICT", "IR_COMPENSATION_AMOUNT_DISAGREEMENT",
+                "OVERCOMPENSATION_POSSIBLE"}:
         return ExperimentRecommendation("CHECK_SOLUTION_RESISTANCE", "Ohmic correction may distort the potential axis.",
                                         "HIGH", required_metadata=("r_u_ohm", "ir_compensation_status"),
                                         safety_constraints=constraints)
@@ -125,7 +126,8 @@ def _fc_step(result: FcResult, constraints: ExperimentConstraints) -> Experiment
         return ExperimentRecommendation("CHECK_REFERENCE_AND_REPEAT", "Inspect reference drift and repeatability.",
                                         "HIGH", required_metadata=("reference_electrode", "reference_drift_bound_v"),
                                         safety_constraints=constraints)
-    if flags & {"HIGH_IR_DROP", "IR_AXIS_DISTORTED", "FC_MIDPOINT_IR_SENSITIVE", "IR_METADATA_CONFLICT"}:
+    if flags & {"HIGH_IR_DROP", "IR_AXIS_DISTORTED", "FC_MIDPOINT_IR_SENSITIVE", "IR_METADATA_CONFLICT",
+                "IR_COMPENSATION_AMOUNT_DISAGREEMENT"}:
         return ExperimentRecommendation("CHECK_SOLUTION_RESISTANCE", "The remaining ohmic drop may bias peak positions.",
                                         "HIGH", required_metadata=("r_u_ohm", "ir_compensation_status"),
                                         safety_constraints=constraints)

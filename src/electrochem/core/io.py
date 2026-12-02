@@ -79,7 +79,10 @@ def _field_with_unit(field: str | None, unit: str) -> str | None:
 def _describe_header(header: str) -> tuple[str | None, str | None]:
     if match := _ANNOTATION.fullmatch(header):
         unit = match[2].strip()
-        return _field_with_unit(_recognized_field(match[1]), unit), unit
+        field = _field_with_unit(_recognized_field(match[1]), unit)
+        if field is not None or any(_unit(unit) in factors for _, factors in _UNITS.values()):
+            return field, unit
+        return None, None
     field = _recognized_field(header)
     if field is not None:
         return field, None
@@ -172,22 +175,25 @@ def _read_workbook(content: bytes, config: ImportConfig) -> tuple[list[_Row], st
         workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
         try:
             name = config.sheet_name
+            worksheets = {sheet.title: sheet for sheet in workbook.worksheets}
             if name is None:
-                if len(workbook.sheetnames) != 1:
+                if len(worksheets) != 1:
                     raise _error("WORKSHEET_REQUIRED", "Specify the worksheet for a multi-sheet workbook")
-                name = workbook.sheetnames[0]
-            if name not in workbook.sheetnames:
-                raise _error("WORKSHEET_NOT_FOUND", f"No worksheet named {name!r}")
+                name = next(iter(worksheets))
+            if name not in worksheets:
+                raise _error("WORKSHEET_NOT_FOUND", f"No data worksheet named {name!r}")
             rows = [
                 _Row(number, tuple(cells))
                 for number, cells in enumerate(
-                    workbook[name].iter_rows(min_row=config.header_row, values_only=True),
+                    worksheets[name].iter_rows(min_row=config.header_row, values_only=True),
                     config.header_row,
                 )
             ]
         finally:
             workbook.close()
-    except (BadZipFile, InvalidFileException, OSError, KeyError) as error:
+    except TraceError:
+        raise
+    except (BadZipFile, InvalidFileException, OSError, KeyError, SyntaxError, ValueError) as error:
         raise _error("INVALID_WORKBOOK", str(error)) from error
     return rows, name
 

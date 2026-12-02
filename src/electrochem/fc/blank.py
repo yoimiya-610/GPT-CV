@@ -9,6 +9,7 @@ import numpy as np
 
 from electrochem.core import CVInput, CVTrace, Direction, QCFlag, Severity, detect_peaks, mad_sigma
 from electrochem.core.models import readonly_array
+from electrochem.core.validation import same_recorded_trace
 
 from .config import FcConfig
 from .cycles import PreparedCV
@@ -19,12 +20,6 @@ def _label(text: str | None) -> str:
     return " ".join(normalize("NFKC", text).casefold().split()) if text else ""
 
 
-def _same_acquisition(spiked: CVTrace, blank: CVTrace) -> bool:
-    left, right = spiked.trace, blank.trace
-    return left is right or bool(left.source.sha256 and left.source.sha256 == right.source.sha256
-                                 and np.array_equal(left.source_rows, right.source_rows))
-
-
 def compare_blank(
     value: CVInput, spiked: CVTrace, sample_cv: PreparedCV, blank_cv: PreparedCV | None, config: FcConfig,
 ) -> BlankComparison:
@@ -33,6 +28,8 @@ def compare_blank(
         return BlankComparison(False, False, (), (), None, None, ())
     a, b = spiked.trace.metadata, blank.trace.metadata
     mismatch, missing, flags = [], [], []
+    if spiked.trace.source.synthetic != blank.trace.source.synthetic:
+        mismatch.append("data_origin")
     alignment = value.blank_reference_alignment
     if alignment is not None:
         if (abs(alignment.offset_blank_to_sample_v) > config.blank_maximum_reference_shift_v
@@ -73,7 +70,7 @@ def compare_blank(
         missing.append("blank_fc_concentration")
     elif blank.fc_concentration_mm != 0:
         mismatch.append("blank_fc_concentration")
-    if _same_acquisition(spiked, blank):
+    if same_recorded_trace(spiked.trace, blank.trace):
         mismatch.append("shared_acquisition")
 
     numeric = (
@@ -89,6 +86,9 @@ def compare_blank(
             mismatch.append(name)
     if sample_cv.selection.cycle_index != blank_cv.selection.cycle_index:
         mismatch.append("cycle_index")
+    if (sample_cv.selected is not None and blank_cv.selected is not None
+            and sample_cv.selected.first.direction is not blank_cv.selected.first.direction):
+        mismatch.append("sweep_order")
     sample_switch, blank_switch = sample_cv.selection.switch_analysis_v, blank_cv.selection.switch_analysis_v
     if sample_switch is None or blank_switch is None:
         missing.append("switching_potential")

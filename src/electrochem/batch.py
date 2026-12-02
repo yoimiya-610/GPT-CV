@@ -28,7 +28,7 @@ try:
 except PackageNotFoundError:
     SOFTWARE_VERSION = "0.1.0+source"
 
-ALGORITHM_VERSIONS = {"esw": "esw-1.0", "esw-window": "esw-window-1.0", "fc": "fc-1.0"}
+ALGORITHM_VERSIONS = {"esw": "esw-1.1", "esw-window": "esw-window-1.1", "fc": "fc-1.1"}
 _TRACE_UNITS = {
     "potential_v": "V", "current_a": "A", "current_density_ma_cm2": "mA/cm²",
     "time_s": "s", "programmed_potential_v": "V",

@@ -8,6 +8,7 @@ from unicodedata import normalize
 import numpy as np
 
 from electrochem.core import CVInput, CVTrace, Severity
+from electrochem.core.validation import same_recorded_trace
 
 from .config import FcConfig
 from .cycles import PreparedCV, prepare_cv
@@ -46,16 +47,12 @@ def levels(values, measure, *, tolerance: float):
     return tuple((level, tuple(items)) for level, items in groups)
 
 
-def _same_record(left: CVTrace, right: CVTrace) -> bool:
-    a, b = left.trace, right.trace
-    return a is b or bool(a.source.sha256 and a.source.sha256 == b.source.sha256
-                          and np.array_equal(a.source_rows, b.source_rows))
-
-
 def trace_conditions(main: CVTrace, other: CVTrace, formulation: str, config: FcConfig) -> tuple[str, ...]:
     """Compare acquisition conditions other than deliberately varied dose/rate."""
     left, right = main.trace.metadata, other.trace.metadata
     issues = []
+    if main.trace.source.synthetic != other.trace.source.synthetic:
+        issues.append("data_origin")
     for name in ("reference_electrode", "electrode_material", "electrode_preparation", "sample_state"):
         a, b = label(getattr(left, name)), label(getattr(right, name))
         if not a or not b or a != b:
@@ -99,7 +96,7 @@ def prepare_experiments(
         if any(item is value for _, value in seen):
             continue
         reasons = list(trace_conditions(primary, item, data.formulation_id, config))
-        if any(item.trace_id == previous_id or _same_record(item, previous) for previous_id, previous in seen):
+        if any(item.trace_id == previous_id or same_recorded_trace(item.trace, previous.trace) for previous_id, previous in seen):
             reasons.append("duplicate_acquisition_or_trace_id")
         seen.append((item.trace_id, item))
         is_blank = item is data.blank_cv
@@ -114,6 +111,8 @@ def prepare_experiments(
             curve = blank if is_blank else prepare_cv(item, config, "spiked", desired_cycle=prepared.selection.cycle_index)
             if not curve.selection.complete or not prepared.selection.complete:
                 reasons.append("cycle_quality")
+            elif curve.selected.first.direction is not prepared.selected.first.direction:
+                reasons.append("sweep_order")
             elif (curve.selection.switch_analysis_v is None or prepared.selection.switch_analysis_v is None
                   or abs(curve.selection.switch_analysis_v + offset - prepared.selection.switch_analysis_v)
                   > config.blank_switch_potential_tolerance_v):

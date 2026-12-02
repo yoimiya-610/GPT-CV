@@ -5,6 +5,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 from openpyxl import Workbook
+from openpyxl.chart import LineChart, Reference
+from yaml.constructor import ConstructorError
 
 from electrochem.core import (
     CVInput,
@@ -57,6 +59,36 @@ def test_current_label_with_density_unit_and_whitespace_annotation(tmp_path):
     result = read_trace(source)
     assert result.current_a is None
     np.testing.assert_equal(result.current_density_ma_cm2, [1, 2])
+
+
+def test_mapped_vendor_header_qualifier_is_distinct_from_a_unit(tmp_path):
+    source = tmp_path / "scan.csv"
+    source.write_text("E (mV),Channel 3 (filtered)\n100,-2\n200,5\n", encoding="utf-8")
+    config = ImportConfig(column_map={"current": "Channel 3 (filtered)"}, units={"current": "uA"})
+    trace = read_trace(source, config)
+    np.testing.assert_allclose(trace.current_a, [-2e-6, 5e-6])
+    source.write_text("E (mV),Channel 3 (mA)\n100,-2\n200,5\n", encoding="utf-8")
+    config = ImportConfig(column_map={"current": "Channel 3 (mA)"}, units={"current": "uA"})
+    with pytest.raises(TraceError, match="UNIT_CONFLICT"):
+        read_trace(source, config)
+
+
+def test_xlsx_with_chart_sheet_uses_the_only_measurement_sheet(tmp_path):
+    source = tmp_path / "scan.xlsx"
+    with_data = Workbook()
+    sheet = with_data.active
+    sheet.title = "Scan"
+    sheet.append(("E_V", "I_mA"))
+    sheet.append((.1, .001))
+    sheet.append((.2, .002))
+    chart = LineChart()
+    chart.add_data(Reference(sheet, min_col=2, min_row=1, max_row=3), titles_from_data=True)
+    with_data.create_chartsheet("Preview").add_chart(chart)
+    with_data.save(source)
+    with_data.close()
+    assert read_trace(source).source.sheet_name == "Scan"
+    with pytest.raises(TraceError, match="WORKSHEET_NOT_FOUND"):
+        read_trace(source, ImportConfig(sheet_name="Preview"))
 
 
 def test_xlsx_requires_selection_and_preserves_workbook(tmp_path):
@@ -146,3 +178,18 @@ def test_yaml_controls_and_defaults(tmp_path):
     override.write_text("scan:\n  maximum_missing_points: -1\n", encoding="utf8")
     with pytest.raises(ValueError, match="maximum_missing_points"):
         load_common_config(override)
+
+
+def test_duplicate_yaml_parameters_fail_and_explicit_merge_override_works(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("ir:\n  high_ir_drop_v: 0.2\n  high_ir_drop_v: 0.3\n", encoding="utf-8")
+    with pytest.raises(ConstructorError, match="duplicate key 'high_ir_drop_v'"):
+        load_common_config(path)
+    path.write_text("ir:\n  <<: {high_ir_drop_v: 0.2}\n  high_ir_drop_v: 0.3\n", encoding="utf-8")
+    assert load_common_config(path).ir.high_ir_drop_v == 0.3
+
+
+@pytest.mark.parametrize("values", [{"scan_rate_v_s": True}, {"r_u_ohm": False}, {"cycle_index": 1.5}])
+def test_metadata_rejects_mistyped_physical_values(values):
+    with pytest.raises(ValueError, match=next(iter(values))):
+        TraceMetadata(**values)

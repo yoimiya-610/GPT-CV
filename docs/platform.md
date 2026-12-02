@@ -21,6 +21,8 @@ uv run --locked electrochem test -- -q
 
 清单接受 YAML 或 JSON。点位和阈值按字段后缀中的单位提供。轨迹路径相对清单文件，也可使用绝对路径。同一个样品下的 `metadata` 用于提供明确共享的元数据。每条轨迹也可用 `{path, metadata, import_config, synthetic}` 映射提供覆盖。省略 `formulation_id` 时使用样品编号。
 
+同一个映射内的重复字段会报错并指出行列位置。使用同一 XLSX 中的多条轨迹时，在每条轨迹的 `import_config.sheet_name` 中声明所在的数据工作表。
+
 ```yaml
 schema_version: 1
 samples:

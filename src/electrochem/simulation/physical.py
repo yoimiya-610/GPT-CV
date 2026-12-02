@@ -262,10 +262,16 @@ def solve_reactive_sweep(
                 log_k = log_rate[i] + log(fraction)
                 return free[0] * exp(float(log_k - np.logaddexp(0.0, log_k + log_transport)))
 
-            # A single flux both consumes dissolved reactant and covers a
-            # finite inventory of active sites. Solve the implicit balance.
-            active = brentq(lambda alpha: alpha + dt * uptake(alpha) / capacity - active, 0.0, active)
-            flux[i] = uptake(active)
+            # Scale the root by the remaining active fraction. When that
+            # fraction rounds to zero, its lost inventory still consumed reactant.
+            previous = active
+            if previous > 0:
+                ratio = brentq(lambda fraction: fraction + dt * uptake(previous * fraction) / capacity / previous - 1,
+                               0.0, 1.0, xtol=1e-14)
+                active = previous * ratio
+                flux[i] = capacity * (previous - active) / dt if ratio <= .5 else uptake(active)
+            else:
+                flux[i] = 0.0
             state = free - compliance * flux[i]
             surface[i] = state[0] - flux[i] * dx / (2 * diffusivity)
         activity[i] = active

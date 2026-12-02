@@ -85,6 +85,13 @@ def _rate(metadata) -> str:
     return "scan rate unrecorded" if metadata.scan_rate_v_s is None else f"{metadata.scan_rate_v_s * 1000:g} mV/s"
 
 
+def _data_origin_label(traces) -> str:
+    origins = {trace.source.synthetic for trace in traces if trace is not None}
+    if origins == {True, False}:
+        return " · Includes Synthetic Data"
+    return " · Synthetic Data" if origins == {True} else ""
+
+
 def _marker(axis: Axes, value: float | None, color: str, linestyle: str, label: str) -> None:
     if value is not None:
         axis.axvline(value, color=color, ls=linestyle, lw=1, label=label)
@@ -191,7 +198,7 @@ def plot_esw_diagnostics(
     exponential = diagnostic.exponential is not None and diagnostic.exponential.log10_fit is not None
     grade = esw_result.score_breakdown
     count = 3 + int(derivatives) + int(exponential) + int(grade is not None)
-    synthetic = " · Synthetic Data" if raw.source.synthetic else ""
+    synthetic = _data_origin_label((raw, lsv_input.cycle2_data))
     title = f"{lsv_input.sample_id} · Apparent ESW{synthetic}"
     subtitle = (f"{esw_result.status.value} · {_rate(raw.metadata)} · "
                 f"MAD multiplier {esw_result.analysis_config.noise_multiplier:g} · "
@@ -358,7 +365,12 @@ def plot_fc_diagnostics(
     summary = diagnostic.cross_experiment
     doses = fc_result.concentration_fit_results
     scan = fc_result.scan_rate_fit_results
-    synthetic = " · Synthetic Data" if raw.source.synthetic else ""
+    supporting = [item.trace for item in (*cv_input.traces, *cv_input.concentration_series)]
+    if cv_input.blank_cv is not None:
+        supporting.append(cv_input.blank_cv.trace)
+    if cv_input.swv_data is not None:
+        supporting.append(cv_input.swv_data.net_current_trace)
+    synthetic = _data_origin_label(supporting)
     cycle = None if diagnostic.spiked_selection is None else diagnostic.spiked_selection.cycle_index
     header = f"{cv_input.sample_id} · Fc/Fc⁺{synthetic}"
     subtitle = (f"{fc_result.status.value} · {_rate(raw.metadata)} · "

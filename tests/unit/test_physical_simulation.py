@@ -92,6 +92,16 @@ def test_reactive_sweep_threshold_converges_under_grid_and_time_refinement():
     assert abs(boundaries[1] - boundaries[2]) < abs(boundaries[0] - boundaries[1]) < .0002
 
 
+def test_film_consumes_its_inventory_even_when_active_fraction_rounds_to_zero():
+    capacity = 1e-5
+    time = np.array([0.0, .2, .4])
+    run = solve_reactive_sweep([5.0, 5.01, 5.02], time, ReactiveSweep(film_capacity_mol_m2=capacity))
+    uptake = np.dot(run.faradaic_density_ma_cm2[1:], np.diff(time)) / (.1 * FARADAY)
+    assert np.all(np.diff(run.active_fraction) <= 0)
+    assert uptake == pytest.approx(capacity * (1 - run.active_fraction[-1]), rel=1e-10)
+    assert uptake > .99 * capacity
+
+
 def test_physics_rejects_an_invalid_grid_or_clock():
     with pytest.raises(ValueError, match="cells"):
         DiffusionGrid(cells=2)

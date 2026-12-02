@@ -305,7 +305,9 @@ def _nicholson(a: PeakCandidate, c: PeakCandidate, delta: float, context: PairCo
     cfg = context.config
     vertex = context.prepared.selection
     baseline = a.baseline.selected
-    if (not isolated or delta <= 0 or delta > cfg.delta_ep_preferred_high_v or baseline is None or baseline.method != "linear"
+    window = context.prepared.selected
+    if (window is None or window.first.direction is not Direction.ANODIC
+            or not isolated or delta <= 0 or delta > cfg.delta_ep_preferred_high_v or baseline is None or baseline.method != "linear"
             or vertex.switch_analysis_v is None or vertex.switch_current_ma is None
             or vertex.switch_analysis_v - a.potential_v < cfg.nicholson_minimum_vertex_overrun_v
             or a.curve_id.startswith("difference/") or c.curve_id.startswith("difference/")
@@ -324,6 +326,9 @@ def _nicholson(a: PeakCandidate, c: PeakCandidate, delta: float, context: PairCo
 
 def make_pairs(peaks: tuple[PeakCandidate, ...], context: PairContext) -> tuple[PeakPairCandidate, ...]:
     cfg = context.config
+    window = context.prepared.selected
+    if window is None:
+        return ()
     pairs = []
     anodic = [peak for peak in peaks if peak.direction is Direction.ANODIC]
     cathodic = [peak for peak in peaks if peak.direction is Direction.CATHODIC]
@@ -332,7 +337,9 @@ def make_pairs(peaks: tuple[PeakCandidate, ...], context: PairContext) -> tuple[
     theoretical_unit = R * context.temperature_k / FARADAY_C_PER_MOL
     for a in anodic:
         for c in cathodic:
-            if a.source_index >= c.source_index or a.branch_index >= c.branch_index:
+            first, second = (a, c) if window.first.direction is Direction.ANODIC else (c, a)
+            if (first.source_index >= second.source_index or first.branch_index != window.first.index
+                    or second.branch_index != window.second.index):
                 continue
             raw_delta = a.potential_raw_v - c.potential_raw_v
             both_corrected = a.potential_corr_v is not None and c.potential_corr_v is not None

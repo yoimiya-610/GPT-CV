@@ -6,9 +6,8 @@ from dataclasses import dataclass, field, fields
 from math import isfinite
 from pathlib import Path
 
-import yaml
-
 from electrochem.core import CommonConfig
+from electrochem.core.config import read_yaml
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -152,8 +151,7 @@ class ESWConfig:
 
 def load_esw_config(path: str | Path, *, common: CommonConfig | None = None) -> ESWConfig:
     """Read a partial ESW YAML override. The common config can be provided separately."""
-    with Path(path).open(encoding="utf-8-sig") as stream:
-        overrides = yaml.safe_load(stream)
+    overrides = read_yaml(path)
     if overrides is None:
         overrides = {}
     if not isinstance(overrides, dict):

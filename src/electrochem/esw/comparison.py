@@ -9,6 +9,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from electrochem.core import Direction, IRStatus, QCFlag, Severity
+from electrochem.core.validation import same_recorded_trace, same_trace_source
 
 from .charge import integrate_charge
 from .models import (
@@ -23,9 +24,12 @@ def _text(value: str | None) -> str:
 
 def condition_check(first: ESWResult, second: ESWResult, *, within_cycles: bool) -> ConditionCheck:
     cfg = first.analysis_config
-    left = first.diagnostics.prepared.trace.metadata
-    right = second.diagnostics.prepared.trace.metadata
+    left_trace = first.diagnostics.prepared.trace
+    right_trace = second.diagnostics.prepared.trace
+    left, right = left_trace.metadata, right_trace.metadata
     mismatch, required, optional = [], [], []
+    if left_trace.source.synthetic != right_trace.source.synthetic:
+        mismatch.append("data_origin")
     text_fields = (
         ("reference_electrode", True), ("electrode_material", True), ("reference_scale_id", False),
         ("electrode_preparation", False), ("sample_state", not within_cycles),
@@ -234,12 +238,7 @@ def _window(anodic: ESWResult, cathodic: ESWResult, *, first: bool) -> tuple[Win
 
 
 def _same_record(first: ESWResult, second: ESWResult) -> bool:
-    left = first.diagnostics.prepared.trace
-    right = second.diagnostics.prepared.trace
-    return left is right or bool(
-        left.source.sha256 is not None and left.source.sha256 == right.source.sha256
-        and np.array_equal(left.source_rows, right.source_rows)
-    )
+    return same_recorded_trace(first.diagnostics.prepared.trace, second.diagnostics.prepared.trace)
 
 
 def combine_window(anodic: ESWResult, cathodic: ESWResult) -> ESWWindowResult:
@@ -256,6 +255,6 @@ def combine_window(anodic: ESWResult, cathodic: ESWResult) -> ESWWindowResult:
         first, first_flag = _window(anodic, cathodic, first=True)
         sustained, sustained_flag = _window(anodic, cathodic, first=False)
         flags.extend(flag for flag in (first_flag, sustained_flag) if flag is not None)
-        if first_trace.source.sha256 is not None and first_trace.source.sha256 == second_trace.source.sha256:
+        if same_trace_source(first_trace, second_trace):
             flags.append(QCFlag("WINDOW_SHARED_SCAN_HISTORY", "Both branches share an acquisition and may have reaction history effects"))
     return ESWWindowResult(anodic, cathodic, conditions, first, sustained, tuple(flags))

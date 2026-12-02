@@ -41,6 +41,7 @@ def test_ir_uses_explicit_instrument_resistance_when_available():
     trace = TraceData.from_measurements(potential_v=[0.1, 0.2], current_ma=[1, -1], metadata=metadata)
     result = apply_ir(trace)
     assert result.remaining_resistance_ohm == 80
+    assert "IR_COMPENSATION_AMOUNT_DISAGREEMENT" in codes(result)
     np.testing.assert_allclose(result.potential_corr_v, [0.02, 0.28])
 
 
@@ -67,6 +68,8 @@ def test_density_compensation_and_missing_area():
         (TraceMetadata(r_u_ohm=100, ir_compensation_status="none", ir_compensation_fraction=0.5), "IR_METADATA_CONFLICT"),
         (TraceMetadata(r_u_ohm=100, ir_compensation_status="full", instrument_compensation_ohm=130),
          "OVERCOMPENSATION_POSSIBLE"),
+        (TraceMetadata(r_u_ohm=100, ir_compensation_status="full", instrument_compensation_ohm=40),
+         "IR_METADATA_CONFLICT"),
     ],
 )
 def test_ir_unavailable_or_conflicting_metadata_preserves_export(metadata, code):
@@ -95,6 +98,16 @@ def test_inconsistent_current_channels_have_a_quality_finding():
     result = validate_trace(trace)
     flag = next(flag for flag in result.qc_flags if flag.code == "CURRENT_CHANNEL_DISAGREEMENT")
     assert flag.source_row == 2
+
+
+def test_nonfinite_paired_current_samples_are_flagged_without_comparison_warning():
+    trace = TraceData(
+        potential_v=[.1, .2, .3], current_a=[float("inf"), .001, .002],
+        current_density_ma_cm2=[float("inf"), 1.0, 2.0], metadata=TraceMetadata(electrode_area_cm2=1.0),
+    )
+    quality = validate_trace(trace)
+    assert "INVALID_CURRENT" in codes(quality)
+    assert "CURRENT_CHANNEL_DISAGREEMENT" not in codes(quality)
 
 
 def test_cv_programmed_axis_and_held_switch_use_acquisition_order():
