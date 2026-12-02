@@ -1,6 +1,8 @@
 import hashlib
 import json
+import re
 from pathlib import Path
+from zipfile import ZipFile
 
 import numpy as np
 import pytest
@@ -169,6 +171,46 @@ def test_mapped_vendor_header_qualifier_is_distinct_from_a_unit(tmp_path):
     config = ImportConfig(column_map={"current": "Channel 3 (mA)"}, units={"current": "uA"})
     with pytest.raises(TraceError, match="UNIT_CONFLICT"):
         read_trace(source, config)
+
+
+def test_mapped_vendor_path_preserves_a_nonunit_suffix_and_validates_electrical_units(tmp_path):
+    source = tmp_path / "scan.csv"
+    for header, error in (("CH2/Filtered", None), ("CH2/mA", "UNIT_CONFLICT"), ("CH2/kA", "UNSUPPORTED_UNIT")):
+        source.write_text(f"E (mV),{header}\n100,-2\n200,5\n", encoding="utf-8")
+        config = ImportConfig(column_map={"current": header}, units={"current": "uA"})
+        if error:
+            with pytest.raises(TraceError, match=error):
+                read_trace(source, config)
+        else:
+            trace = read_trace(source, config)
+            np.testing.assert_allclose(trace.current_a, [-2e-6, 5e-6])
+            assert trace.source.conversions[1].source_column == header
+
+
+def test_xlsx_with_stale_dimensions_keeps_sparse_values_and_original_rows(tmp_path):
+    normal, stale = tmp_path / "normal.xlsx", tmp_path / "stale.xlsx"
+    book = Workbook()
+    book.active.append(("E_V", "I_mA", "time_s"))
+    book.active.append((.1, -.002, .02))
+    book.active.append(())
+    book.active.append((.2, .003))
+    book.save(normal)
+    book.close()
+
+    with ZipFile(normal) as source, ZipFile(stale, mode="w") as altered:
+        for member in source.infolist():
+            payload = source.read(member)
+            if member.filename == "xl/worksheets/sheet1.xml":
+                payload, replaced = re.subn(br'<dimension ref="[^"]+"', b'<dimension ref="A1"', payload, count=1)
+                assert replaced == 1
+            altered.writestr(member, payload)
+
+    trace = read_trace(stale)
+    np.testing.assert_array_equal(trace.source_rows, [2, 4])
+    np.testing.assert_allclose(trace.current_a, [-2e-6, 3e-6])
+    np.testing.assert_equal(trace.time_s, [.02, np.nan])
+    assert trace.source.raw_rows[-1] == (.2, .003, None)
+    assert trace.qc_flags[0].source_row == 4
 
 
 def test_xlsx_with_chart_sheet_uses_the_only_measurement_sheet(tmp_path):

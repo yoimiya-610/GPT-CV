@@ -46,6 +46,7 @@ _DELIMITERS = (",", ";", "\t", "|", "whitespace")
 _ANNOTATION = re.compile(r"^(.+?)\s*[\[(]([^\[\]()]+)[\])]\s*$")
 _VOLTAGE_REFERENCE = re.compile(r"(\S+)\s+vs\.?\s+(.+)", re.IGNORECASE)
 _UNIT_TOKEN = re.compile(r"[A-Za-zµμ]+(?:[ /·_.]*(?:cm|m)\^?[²2⁻−-]+)*")
+_MAPPED_UNIT_TOKEN = re.compile(r"(?:[QRYZEPTGMkhdcmunpfazyrqµμ]?[AaVvSsCc]|Hz|Ω)(?:[ /·_.]*(?:cm|m)\^?[²2⁻−-]+)?")
 _WHITESPACE_TOKEN = re.compile(r'''"[^"]*"|'[^']*'|\([^()]*\)|\[[^\[\]]*\]|[^\s()[\]]+''')
 _VOLTAGE_FIELDS = {"potential", "programmed_potential"}
 _METADATA_LABELS = {
@@ -134,7 +135,8 @@ def _mapped_annotation(header: str, field: str) -> str | None:
         unit, reference = _unit_and_reference(field, suffix)
         if reference is not None or _known_unit(unit):
             return suffix
-        if compact_unit is None and separator == "/" and _UNIT_TOKEN.fullmatch(unit):
+        # Preserve unsupported electrical units as errors without treating vendor paths as units.
+        if compact_unit is None and separator == "/" and _MAPPED_UNIT_TOKEN.fullmatch(unit):
             compact_unit = suffix
     return compact_unit
 
@@ -257,13 +259,19 @@ def _read_workbook(content: bytes, config: ImportConfig) -> tuple[list[_Row], st
                 name = next(iter(worksheets))
             if name not in worksheets:
                 raise _error("WORKSHEET_NOT_FOUND", f"No data worksheet named {name!r}")
+            worksheet = worksheets[name]
+            # Use the stored cells when an instrument exports stale worksheet dimensions.
+            worksheet.reset_dimensions()
             rows = [
                 _Row(number, tuple(cells))
                 for number, cells in enumerate(
-                    worksheets[name].iter_rows(min_row=config.header_row, values_only=True),
+                    worksheet.iter_rows(min_row=config.header_row, values_only=True),
                     config.header_row,
                 )
             ]
+            width = max((len(row.cells) for row in rows), default=0)
+            rows = [row if len(row.cells) == width else _Row(row.number, row.cells + (None,) * (width - len(row.cells)))
+                    for row in rows]
         finally:
             workbook.close()
     except TraceError:
