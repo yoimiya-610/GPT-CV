@@ -96,6 +96,27 @@ def test_complete_cathodic_first_cycle_keeps_the_signed_pair_and_turning_point()
     assert selected.switch_exported_v == pytest.approx(-.38)
 
 
+def test_cathodic_first_cycles_preserve_scan_rate_and_independent_repeat_evidence():
+    data = generate_fc_case("fc_diffusion_scan_rates").data
+    primary, *rates = data.traces
+    replicate = replace(generate_fc_case("fc_ideal", seed=7).data.traces[0],
+                        trace_id="independent-repeat", replicate_id="repeat-b")
+    data = replace(data, traces=(replace(primary, replicate_id="repeat-a"), *rates, replicate))
+    anodic_first = analyze_fc_peaks(data)
+    cathodic_first = analyze_fc_peaks(replace(
+        data, traces=tuple(_cathodic_first(item) for item in data.traces), blank_cv=_cathodic_first(data.blank_cv),
+    ))
+    first = anodic_first.top_candidates[0].cross_validation
+    reversed_order = cathodic_first.top_candidates[0].cross_validation
+    assert first.scan_rate.state is reversed_order.scan_rate.state
+    assert [point.scan_rate_v_s for point in reversed_order.scan_rate.points] == pytest.approx([.02, .05, .10])
+    assert first.independent_repeats.state is reversed_order.independent_repeats.state
+    assert reversed_order.independent_repeats.midpoint_span_v == pytest.approx(
+        first.independent_repeats.midpoint_span_v,
+    )
+    assert cathodic_first.e_half_v == pytest.approx(anodic_first.e_half_v, abs=.0002)
+
+
 def test_peak_windows_clip_sweeps_shared_by_adjacent_cycles():
     one = [0, .01, .02, .03, .02, .01, 0, -.01, -.02, -.03, -.02, -.01]
     axis = np.r_[one, one, 0.0, .01]

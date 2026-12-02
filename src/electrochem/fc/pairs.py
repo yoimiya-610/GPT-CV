@@ -337,9 +337,7 @@ def make_pairs(peaks: tuple[PeakCandidate, ...], context: PairContext) -> tuple[
     theoretical_unit = R * context.temperature_k / FARADAY_C_PER_MOL
     for a in anodic:
         for c in cathodic:
-            first, second = (a, c) if window.first.direction is Direction.ANODIC else (c, a)
-            if (first.source_index >= second.source_index or first.branch_index != window.first.index
-                    or second.branch_index != window.second.index):
+            if not window.contains_pair(a, c):
                 continue
             raw_delta = a.potential_raw_v - c.potential_raw_v
             both_corrected = a.potential_corr_v is not None and c.potential_corr_v is not None

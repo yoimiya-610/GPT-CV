@@ -63,7 +63,7 @@ def integrate_charge(
 def add_event_charges(result: ESWResult) -> ESWResult:
     events = []
     significant = (ReactionClass.LOCAL_PEAK, ReactionClass.PASSIVATION_LIKE,
-                   ReactionClass.OVERLAPPED, ReactionClass.TRUNCATED_EVENT)
+                   ReactionClass.OVERLAPPED, ReactionClass.TRUNCATED_EVENT, ReactionClass.SUSTAINED_REACTION)
     extra = []
     for event in result.reaction_events:
         if not event.peaks and event.reaction_class not in significant:

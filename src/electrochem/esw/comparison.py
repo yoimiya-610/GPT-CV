@@ -14,7 +14,7 @@ from electrochem.core.validation import same_recorded_trace, same_trace_source
 from .charge import integrate_charge
 from .models import (
     ConditionCheck, CurrentMode, CycleComparison, CyclePeakComparison, ESWResult, ESWStatus, ESWWindowResult,
-    ReactionClass, ReactionEvent, ReactionPeak, WindowEstimate,
+    QualityGrade, ReactionClass, ReactionEvent, ReactionPeak, WindowEstimate,
 )
 
 
@@ -220,6 +220,15 @@ def _window(anodic: ESWResult, cathodic: ESWResult, *, first: bool) -> tuple[Win
     )
     censored = ((anodic.first_reaction_censored, cathodic.first_reaction_censored) if first
                 else (anodic.status is ESWStatus.CENSORED, cathodic.status is ESWStatus.CENSORED))
+    kind = "FIRST" if first else "SUSTAINED"
+    for value, is_censored, scan in zip(measured, censored, (anodic, cathodic)):
+        # Inadequate terminal coverage does not invalidate an observed first event.
+        first_supported = (first and value is not None and scan.status is ESWStatus.INSUFFICIENT_TAIL
+                           and not any(flag.severity is Severity.ERROR for flag in scan.qc_flags))
+        if (value is not None or is_censored) and scan.quality_grade is QualityGrade.FAIL and not first_supported:
+            return WindowEstimate(), QCFlag(
+                f"WINDOW_{kind}_QUALITY_FAILED", "A contributing directional result failed the quality floor",
+            )
     endpoints = [
         value if value is not None else scan.censored_limit_v if is_censored else None
         for value, scan, is_censored in zip(measured, (anodic, cathodic), censored)
@@ -229,8 +238,9 @@ def _window(anodic: ESWResult, cathodic: ESWResult, *, first: bool) -> tuple[Win
     difference = endpoints[0] - endpoints[1]
     if any(censored):
         return WindowEstimate(lower_bound_v=difference, lower_bound_inclusive=False), None
-    if difference < 0:
-        kind = "FIRST" if first else "SUSTAINED"
+    epsilon = max(anodic.analysis_config.common.scan.potential_epsilon_v,
+                  cathodic.analysis_config.common.scan.potential_epsilon_v)
+    if difference <= epsilon:
         return WindowEstimate(), QCFlag(f"WINDOW_{kind}_BOUNDARIES_INVERTED",
                                         "Measured anodic and cathodic boundaries do not delimit a positive window",
                                         value=difference, unit="V")

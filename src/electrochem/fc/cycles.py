@@ -11,7 +11,7 @@ from electrochem.core.models import readonly_array
 from electrochem.core.scans import CVCycle, PreparedBranch, PreparedTrace, SignalSegment
 
 from .config import FcConfig
-from .models import CurveRole, CycleSelection, FcCurve
+from .models import CurveRole, CycleSelection, FcCurve, PeakCandidate
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -20,6 +20,16 @@ class PeakWindow:
     first: PreparedBranch
     second: PreparedBranch
     complete: bool
+
+    def contains_pair(self, anodic: PeakCandidate, cathodic: PeakCandidate) -> bool:
+        """Check that the peaks belong to this window in acquisition order."""
+        first, second = (anodic, cathodic) if self.first.direction is Direction.ANODIC else (cathodic, anodic)
+        return (
+            first.branch_index == self.first.index and second.branch_index == self.second.index
+            and self.first.source_indices[0] <= first.source_index <= self.first.source_indices[-1]
+            and self.second.source_indices[0] <= second.source_index <= self.second.source_indices[-1]
+            and first.source_index < second.source_index
+        )
 
     @property
     def support(self) -> float:

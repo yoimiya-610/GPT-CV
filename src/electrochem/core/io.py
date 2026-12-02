@@ -20,7 +20,7 @@ from .models import QCFlag, Severity, SourceInfo, TraceData, TraceError, TraceMe
 
 _ALIASES = {
     "potential": {"potential", "e", "ewe", "voltage", "ewe vs eref", "电位", "电压"},
-    "current": {"current", "i", "iwe", "total current", "电流", "总电流"},
+    "current": {"current", "i", "iwe", "<i>", "total current", "电流", "总电流"},
     "current_density": {"current density", "j", "density", "电流密度"},
     "time": {"time", "t", "elapsed time", "时间"},
     "programmed_potential": {"programmed potential", "commanded potential", "set potential", "e set", "设定电位"},
@@ -60,10 +60,12 @@ def _name(text: str) -> str:
 
 
 def _unit(text: str) -> str:
-    text = text.casefold().replace("μ", "u").replace("µ", "u")
+    text = text.replace("μ", "u").replace("µ", "u")
     text = text.translate(str.maketrans({"²": "2", "⁻": "-", "−": "-", "^": "", "_": "/", "·": " "}))
     text = re.sub(r"\s+", "", text)
-    return re.sub(r"/?(cm|m)-2$", r"/\g<1>2", text)
+    text = re.sub(r"/?(cm|m)-2$", r"/\g<1>2", text)
+    # Preserve SI prefix case: mA is milliampere; MA is not.
+    return re.sub(r"^([munpM]?)([VA])(?=/|$)", lambda match: match[1] + match[2].lower(), text)
 
 
 def _recognized_field(text: str) -> str | None:
@@ -80,12 +82,39 @@ def _describe_header(header: str) -> tuple[str | None, str | None]:
     if match := _ANNOTATION.fullmatch(header):
         unit = match[2].strip()
         field = _field_with_unit(_recognized_field(match[1]), unit)
+        label = _name(match[1])
+        if label in {"ocp", "open circuit potential"} and _unit(unit) in _UNITS["potential"][1]:
+            return "metadata", unit
+        if label in {"electrode area", "area"} and _unit(unit) in {"mm2", "cm2"}:
+            return "metadata", unit
+        resistance_unit = re.fullmatch(r"(?i)(?:k?Ω|k?ohm)", unit)
+        if label in {"ru", "solution resistance", "uncompensated resistance"} and resistance_unit:
+            return "metadata", unit
+        if label == "scan rate" and re.fullmatch(r"(?i)m?\s*v\s*s⁻¹", unit.replace("μ", "u").replace("µ", "u")):
+            return "metadata", unit
         if field is not None or any(_unit(unit) in factors for _, factors in _UNITS.values()):
             return field, unit
         return None, None
     field = _recognized_field(header)
     if field is not None:
         return field, None
+    # Common labeled acquisition metadata may coexist with potential/current columns.
+    if match := re.fullmatch(r"\s*([^\[(]+?)\s*[\[(]([^\[\]()]+)[\])]\s*", header):
+        label = _name(match[1])
+        unit = match[2].strip()
+        if label in {"elapsed time", "time", "t"} and _unit(unit) in _UNITS["time"][1]:
+            return "time", unit
+        if label in {"ocp", "open circuit potential"} and _unit(unit) in _UNITS["potential"][1]:
+            return "metadata", unit
+        if label in {"electrode area", "area"} and _unit(unit) in {"mm2", "cm2"}:
+            return "metadata", unit
+        resistance_unit = re.fullmatch(r"(?i)(?:k?Ω|k?ohm)", unit)
+        if label in {"ru", "solution resistance", "uncompensated resistance"} and resistance_unit:
+            return "metadata", unit
+        if label == "scan rate" and re.fullmatch(r"(?i)m?\s*v\s*s⁻¹", unit.replace("μ", "u").replace("µ", "u")):
+            return "metadata", unit
+    if _name(header) in {"reference electrode", "ir compensation status", "dataset kind"}:
+        return "metadata", None
     # Allow both compact instrument styles such as Ewe/V and API-style headers.
     for index, char in enumerate(header):
         if char == "_" or char == "/" or char.isspace():
@@ -93,6 +122,12 @@ def _describe_header(header: str) -> tuple[str | None, str | None]:
             field = _field_with_unit(_recognized_field(header[:index]), remainder)
             if field and _unit(remainder) in _UNITS[field][1]:
                 return field, remainder
+            if (_name(header[:index]) in {"ocp", "open circuit potential"}
+                    and _unit(remainder) in _UNITS["potential"][1]):
+                return "metadata", remainder
+            if (_name(header[:index]) in {"ru", "solution resistance"}
+                    and re.fullmatch(r"(?i)(?:k?Ω|k?ohm)", remainder)):
+                return "metadata", remainder
     return None, None
 
 

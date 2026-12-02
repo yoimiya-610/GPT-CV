@@ -24,7 +24,10 @@ from .background import select_background
 from .charge import add_event_charges
 from .comparison import combine_window, compare_cycles
 from .config import ESWConfig
-from .events import EventCandidate, Observation, TailCandidate, forward_events, quiet_width, reverse_tail
+from .events import (
+    EventCandidate, Observation, TailCandidate, forward_event_evidence, forward_events, quiet_width, recurring_peaks,
+    reverse_tail,
+)
 from .methods import add_auxiliary_estimates
 from .models import (
     BaselineCandidate,
@@ -205,6 +208,8 @@ def _event_results(
                 if peak.signal_value - max(np.interp(peak.potential_v - radius, x, y),
                                            np.interp(peak.potential_v + radius, x, y)) >= prominence
             ]
+            ripple = recurring_peaks(tuple(peaks), config.overlap_lookahead_v / 2)
+            peaks = [peak for peak in peaks if peak.potential_v not in ripple]
         truncated = False
         terminal_peak = bool(in_tail and not candidate.closes and any(
             peak.potential_v >= tail.start_x
@@ -284,10 +289,13 @@ def _assess(
     forward_tail = None
     events = []
     flags = []
+    earliest_unsupported = None
+    filter_overshoot = False
     for index, observation in enumerate(observations):
-        candidates = forward_events(observation, threshold, config)
-        if not candidates and np.max(observation.y) >= threshold:
-            flags.append(QCFlag("UNSUPPORTED_THRESHOLD_EXCURSION", "Threshold excursion lacks independent measured support"))
+        candidates, unsupported, overshoot = forward_event_evidence(observation, threshold, config)
+        filter_overshoot |= overshoot
+        if unsupported and earliest_unsupported is None:
+            earliest_unsupported = unsupported[0]
         if candidates and index == 0 and prefix_observed:
             starts_reactive = candidates[0].significant and not candidates[0].crossing_observed
         if first_candidate is None:
@@ -307,7 +315,27 @@ def _assess(
             mode=mode, threshold=threshold, sigma=sigma, config=config,
         ))
 
-    first = first_candidate if trusted and first_in_prefix and not starts_reactive else None
+    if filter_overshoot:
+        flags.append(QCFlag(
+            "FILTER_ONLY_THRESHOLD_EXCURSION", "A smoothed threshold excursion has no corresponding raw rise",
+            Severity.INFO,
+        ))
+    if earliest_unsupported is not None:
+        flags.append(QCFlag("UNSUPPORTED_THRESHOLD_EXCURSION", "Threshold excursion lacks independent measured support",
+                            value=origin + sign * earliest_unsupported, unit="V"))
+    prior_excursion = (earliest_unsupported is not None and first_candidate is not None
+                       and earliest_unsupported < sign * (first_candidate - origin))
+    unsupported_at_terminal = False
+    if earliest_unsupported is not None:
+        terminal_observation = observations[-1]
+        peak_index = int(np.argmax(terminal_observation.y))
+        unsupported_at_terminal = (
+            peak_index == terminal_observation.y.size - 1
+            and earliest_unsupported >= float(terminal_observation.x[-1])
+            - config.common.scan.maximum_interpolation_gap_v
+        )
+    unresolved_unsupported = earliest_unsupported is not None and not unsupported_at_terminal
+    first = first_candidate if trusted and first_in_prefix and not starts_reactive and not prior_excursion else None
     onset = None
     disagreement = (
         region is not None and region.crossing_observed and forward_tail is not None
@@ -348,13 +376,14 @@ def _assess(
         status = ESWStatus.ALREADY_REACTIVE
     elif any(event.reaction_class is ReactionClass.PASSIVATION_LIKE for event in events):
         status = ESWStatus.PASSIVATION_LIKE
-    elif all(event.reaction_class is ReactionClass.LOCAL_PEAK for event in events):
+    elif not unresolved_unsupported and all(event.reaction_class is ReactionClass.LOCAL_PEAK for event in events):
         status = ESWStatus.CENSORED
         flags.append(QCFlag("CENSORED_NO_SUSTAINED_ONSET", "No terminal sustained onset is observed in the measured interval",
                             Severity.INFO))
     else:
         status = ESWStatus.REVIEW
-        flags.append(QCFlag("ESW_AMBIGUOUS_EVENT", "A prior event cannot be classified as recovered or terminal"))
+        if not unresolved_unsupported:
+            flags.append(QCFlag("ESW_AMBIGUOUS_EVENT", "A prior event cannot be classified as recovered or terminal"))
     return _Assessment(status, first, onset, first_candidate, forward_tail, region, tuple(events), tuple(flags))
 
 

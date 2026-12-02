@@ -61,6 +61,26 @@ def test_current_label_with_density_unit_and_whitespace_annotation(tmp_path):
     np.testing.assert_equal(result.current_density_ma_cm2, [1, 2])
 
 
+def test_compact_autolab_header_and_case_sensitive_si_prefixes(tmp_path):
+    source = tmp_path / "compact.csv"
+    source.write_text(
+        "Elapsed time (ms),Ewe/mV,<I>/µA,Scan rate (mV s⁻¹),Electrode area [mm²]\n"
+        "0,800,2.96,100,37\n1,801,3.00,100,37\n", encoding="utf-8",
+    )
+    trace = read_trace(source)
+    np.testing.assert_allclose(trace.potential_v, [.8, .801])
+    np.testing.assert_allclose(trace.current_a, [2.96e-6, 3e-6])
+    np.testing.assert_allclose(trace.time_s, [0, .001])
+    assert trace.source.conversions[1].original_unit == "µA"
+    assert trace.source.conversions[0].field == "potential"
+
+    source.write_text("E/V,I/MA\n1,2\n2,3\n", encoding="utf-8")
+    bad_prefix = ImportConfig(delimiter=",", column_map={"potential": "E/V", "current": "I/MA"},
+                              units={"potential": "V", "current": "MA"})
+    with pytest.raises(TraceError, match="UNSUPPORTED_UNIT"):
+        read_trace(source, bad_prefix)
+
+
 def test_mapped_vendor_header_qualifier_is_distinct_from_a_unit(tmp_path):
     source = tmp_path / "scan.csv"
     source.write_text("E (mV),Channel 3 (filtered)\n100,-2\n200,5\n", encoding="utf-8")

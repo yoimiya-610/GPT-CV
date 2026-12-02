@@ -79,6 +79,10 @@ class DatasetLoader:
             if type(synthetic) is not bool:
                 raise ValueError(f"{role}.synthetic must be true or false")
             overrides = _mapping(options.pop("import_config", {}), f"{role}.import_config")
+            for name in ("column_map", "units"):
+                if name in overrides:
+                    local = _mapping(overrides[name], f"{role}.import_config.{name}")
+                    overrides[name] = getattr(self.config, name) | local
             config = replace(self.config, **overrides)
             fields = _mapping(options.pop("metadata", {}), f"{role}.metadata")
             metadata = TraceMetadata(**(self.metadata | fields))

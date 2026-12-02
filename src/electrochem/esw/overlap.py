@@ -7,38 +7,47 @@ from dataclasses import replace
 import numpy as np
 
 from electrochem.core import QCFlag, Severity, detect_peaks
-
-from .events import Observation, reverse_tail
-from .models import ESWResult, ESWStatus, OverlapEvidence
+from .events import Observation, recurring_peaks, reverse_tail
+from .models import ESWResult, ESWStatus, OverlapEvidence, ReactionClass
 
 
 def _shoulders(x, y, first, second, onset, threshold, sigma, config) -> tuple[float, ...]:
     width = config.overlap_shoulder_window_v
-    eligible = (
-        (x >= onset) & (x <= onset + config.overlap_lookahead_v)
-        & (y >= threshold) & np.isfinite(second) & np.isfinite(first)
-    )
+    eligible = (x >= onset) & (y >= threshold) & np.isfinite(second) & np.isfinite(first)
     region = np.flatnonzero(eligible)
     if region.size < 3:
         return ()
     # A dip in the first derivative followed by renewed growth, with current
     # still above threshold, is more specific than a curvature extremum alone.
-    prominence = config.overlap_minimum_curvature_snr * max(sigma, threshold * config.peak_prominence_threshold_fraction) / width**2
+    excess = max(config.peak_prominence_noise_multiplier * sigma,
+                 threshold * config.peak_prominence_threshold_fraction)
+    prominence = (config.overlap_minimum_curvature_snr
+                  * max(sigma, threshold * config.peak_prominence_threshold_fraction) / width**2)
     centers = []
     for run in np.split(region, np.flatnonzero(np.diff(region) > 1) + 1):
         curvature_peaks = detect_peaks(x[run], second[run], sign=-1, minimum_prominence=prominence,
                                       minimum_width_v=config.peak_minimum_width_v)
+        recurring = recurring_peaks(curvature_peaks, config.overlap_lookahead_v / 2)
         for peak in curvature_peaks:
             center = peak.potential_v
+            if center > onset + config.overlap_lookahead_v or center in recurring:
+                continue
             left = first[(x >= center - width) & (x < center) & np.isfinite(first)]
             dip = first[(x >= center) & (x <= center + width / 2) & np.isfinite(first)]
-            right = first[(x > center + width / 2) & (x <= center + width) & np.isfinite(first)]
+            right = first[(x > center + width / 2) & (x <= center + 2 * width) & np.isfinite(first)]
             if not left.size or not dip.size or not right.size:
                 continue
             floor = max(threshold / width * config.derivative_minimum_rise_fraction,
                         float(np.max(left)) * config.overlap_minimum_slope_drop_fraction)
             trough = float(np.min(dip))
-            if min(float(np.max(left)), float(np.max(right))) - trough >= floor:
+            if min(float(np.max(left)), float(np.max(right)))-trough < floor:
+                continue
+            radius = max(width, 2 * peak.width_v)
+            flanks = (center - radius, center + radius)
+            if flanks[0] < x[0] or flanks[1] > x[-1]:
+                continue
+            chord = np.mean(np.interp(flanks, x, y))
+            if np.interp(center, x, y) - chord >= excess:
                 centers.append(center)
     return tuple(centers)
 
@@ -46,6 +55,8 @@ def _shoulders(x, y, first, second, onset, threshold, sigma, config) -> tuple[fl
 def check_peak_wall_overlap(result: ESWResult) -> ESWResult:
     region = result.diagnostics.reverse_sustained_region
     if region is None or not region.crossing_observed:
+        return result
+    if result.quality_grade is not None and result.quality_grade.value == "FAIL":
         return result
     cfg = result.analysis_config
     threshold = result.threshold_used_ma_cm2 or result.threshold_used_ma
@@ -67,10 +78,20 @@ def check_peak_wall_overlap(result: ESWResult) -> ESWResult:
         for event in result.reaction_events if event.segment_index == region.segment_index
         for peak in event.peaks if onset <= sign * (peak.e_peak_v - origin) <= end
     ]
+    ripple_features = detect_peaks(
+        x, y, minimum_prominence=max(
+            threshold * cfg.peak_prominence_threshold_fraction,
+            result.diagnostics.selected_baseline.noise_sigma * cfg.peak_prominence_noise_multiplier,
+        ),
+        minimum_width_v=cfg.peak_minimum_width_v,
+    )
+    recurring_ripple = recurring_peaks(ripple_features, cfg.overlap_lookahead_v / 2)
     shoulders = _shoulders(
         x, y, segment.normalized_first_derivative[span], segment.normalized_second_derivative[span],
         onset, threshold, result.diagnostics.selected_baseline.noise_sigma, cfg,
     )
+    peaks = [(center, width) for center, width in peaks if center not in recurring_ripple]
+    shoulders = tuple(center for center in shoulders if center not in recurring_ripple)
     neighborhoods = [(center, width, True) for center, width in peaks]
     neighborhoods.extend(
         (center, cfg.overlap_shoulder_window_v, False) for center in shoulders
@@ -124,6 +145,18 @@ def check_peak_wall_overlap(result: ESWResult) -> ESWResult:
     flags = list(result.qc_flags)
     if not any(flag.code == "PEAK_WALL_OVERLAP" for flag in flags):
         flags.append(QCFlag("PEAK_WALL_OVERLAP", "A local peak or derivative shoulder overlaps the terminal reaction"))
+    events = result.reaction_events
+    if shoulders:
+        flags.append(QCFlag(
+            "PEAK_WALL_SHOULDER", "A slope dip and renewed growth support an unresolved shoulder on the terminal wall",
+        ))
+        events = tuple(
+            replace(event, reaction_class=ReactionClass.OVERLAPPED) if (
+                event.segment_index == region.segment_index and event.reaction_class is ReactionClass.SUSTAINED_REACTION
+                and any(sign * (event.first_observed_v - origin) <= center <= sign * (event.observed_end_v - origin)
+                        for center in shoulders)
+            ) else event for event in events
+        )
     withholding = evidence.severe and result.onset_potential_v is not None
     if evidence.severe:
         flags.append(QCFlag("PEAK_WALL_OVERLAP_SEVERE", "Plausible suppression of the peak changes the sustained boundary",
@@ -132,5 +165,6 @@ def check_peak_wall_overlap(result: ESWResult) -> ESWResult:
         result, qc_flags=tuple(flags), status=ESWStatus.REVIEW if withholding else result.status,
         onset_potential_v=None if withholding else result.onset_potential_v,
         sustained_reaction_region=None if withholding else result.sustained_reaction_region,
+        reaction_events=events,
         diagnostics=replace(result.diagnostics, overlap=evidence),
     )

@@ -175,10 +175,20 @@ def recommend_next_experiment(
             fields = result.conditions.mismatches + result.conditions.missing_required
             return ExperimentRecommendation("MATCH_WINDOW_CONDITIONS", "Use comparable independent anodic and cathodic sweeps.",
                                             "HIGH", required_metadata=fields, safety_constraints=constraints)
+        if any(flag.code in {"WINDOW_FIRST_BOUNDARIES_INVERTED", "WINDOW_SUSTAINED_BOUNDARIES_INVERTED"}
+               for flag in result.qc_flags):
+            return ExperimentRecommendation("REVIEW_WINDOW_BOUNDARIES",
+                                            "Check the direction and common potential scale of both boundaries.",
+                                            "HIGH", required_metadata=("reference_electrode", "reference_scale_id"),
+                                            safety_constraints=constraints)
         order = {"HIGH": 2, "MEDIUM": 1, "NONE": 0}
         steps = (_esw_step(result.anodic, constraints), _esw_step(result.cathodic, constraints))
         step = max(steps, key=lambda item: order[item.priority])
-        return step if step.priority != "NONE" else _complete(
-            "Both directional boundaries passed quality checks.", constraints,
-        )
+        if step.priority != "NONE":
+            return step
+        if result.sustained.width_v is None:
+            return ExperimentRecommendation("REVIEW_WINDOW_BOUNDARIES",
+                                            "A combined sustained window could not be resolved.",
+                                            "MEDIUM", safety_constraints=constraints)
+        return _complete("Both directional boundaries form a qualified sustained window.", constraints)
     raise TypeError("Expected an ESWResult, ESWWindowResult, or FcResult")

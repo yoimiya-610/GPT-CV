@@ -22,8 +22,9 @@ SUMMARY_FIELDS = (
     "index", "sample_id", "formulation_id", "analysis", "outcome", "analysis_status", "data_origin",
     "direction", "reference_electrode", "electrode_material", "scan_rate_v_s",
     "esw_first_onset_v", "esw_sustained_onset_v", "esw_censored_limit_v", "esw_censoring_relation",
-    "esw_first_width_v", "esw_sustained_width_v", "esw_sustained_lower_bound_v",
-    "esw_sustained_lower_bound_inclusive", "esw_quality_grade", "esw_threshold_ma_cm2", "esw_threshold_ma",
+    "esw_first_width_v", "esw_first_lower_bound_v", "esw_first_lower_bound_inclusive", "esw_sustained_width_v",
+    "esw_sustained_lower_bound_v", "esw_sustained_lower_bound_inclusive", "esw_quality_grade",
+    "esw_threshold_ma_cm2", "esw_threshold_ma",
     "fc_e_pa_corr_v", "fc_e_pc_corr_v", "fc_e_mid_candidate_v", "fc_e_half_v", "fc_delta_ep_corr_v", "fc_ipc_ipa_ratio",
     "fc_identity_score", "fc_reference_quality_score", "confidence_score", "uncertainty_v",
     "qc_codes", "next_action", "failure_code", "failure_reason", "analysis_time_utc", "elapsed_seconds",
@@ -85,6 +86,8 @@ def summary_row(
             status = "WINDOW_UNRESOLVED"
         row.update(
             analysis_status=status, esw_first_width_v=result.first.width_v,
+            esw_first_lower_bound_v=result.first.lower_bound_v,
+            esw_first_lower_bound_inclusive=result.first.lower_bound_inclusive,
             esw_sustained_width_v=result.sustained.width_v,
             esw_sustained_lower_bound_v=result.sustained.lower_bound_v,
             esw_sustained_lower_bound_inclusive=result.sustained.lower_bound_inclusive,

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from electrochem.core.models import FloatArray, IndexArray
+from electrochem.core.signal import PeakFeature
 
 from .config import ESWConfig
 
@@ -102,10 +103,10 @@ def _forward_groups(highs: list[Interval], maximum_gap: float) -> list[tuple[flo
     return groups
 
 
-def forward_events(
+def forward_event_evidence(
     observation: Observation, threshold: float, config: ESWConfig,
-) -> tuple[EventCandidate, ...]:
-    """Find significant high-threshold groups inside low-threshold hysteresis events."""
+) -> tuple[tuple[EventCandidate, ...], tuple[float, ...], bool]:
+    """Find hysteresis events, unsupported crossings, and filter-only overshoot."""
     x, y = observation.x, observation.y
     low_threshold = config.hysteresis_fraction * threshold
     high_intervals = level_intervals(x, y, threshold)
@@ -113,6 +114,8 @@ def forward_events(
     prefix = support_prefix(observation, threshold, low_threshold)
     high_index = 0
     events = []
+    unsupported = []
+    filter_overshoot = False
     for low in low_intervals:
         highs = []
         while high_index < len(high_intervals) and high_intervals[high_index].start < low.end:
@@ -120,11 +123,21 @@ def forward_events(
             high_index += 1
             if high.end > low.start:
                 highs.append(high)
-        supported = [
-            (start, width, points)
-            for start, end, width in _forward_groups(highs, config.maximum_gap_v)
-            if (points := _support(x, prefix, start, end)) >= config.minimum_measured_support_points
-        ]
+        supported = []
+        for start, end, width in _forward_groups(highs, config.maximum_gap_v):
+            points = _support(x, prefix, start, end)
+            if points >= config.minimum_measured_support_points:
+                supported.append((start, width, points))
+            else:
+                before = max(0, np.searchsorted(x, start, side="right") - 1)
+                after = min(x.size, np.searchsorted(x, end) + 1)
+                section = slice(before, after)
+                plausible = (np.any(observation.raw_y[section] >= low_threshold)
+                             or np.any(observation.interpolated[section]))
+                if plausible:
+                    unsupported.append(start)
+                else:
+                    filter_overshoot = True
         if not supported:
             continue
         significant = next((entry for entry in supported if entry[1] >= config.minimum_event_width_v), None)
@@ -133,7 +146,12 @@ def forward_events(
             start, low.end, above_width, points, bool(start > x[0] or y[0] < threshold),
             bool(low.end < x[-1] or y[-1] < low_threshold), significant is not None,
         ))
-    return tuple(events)
+    return tuple(events), tuple(unsupported), filter_overshoot
+
+
+def forward_events(observation: Observation, threshold: float, config: ESWConfig) -> tuple[EventCandidate, ...]:
+    """Return supported events, retaining the original candidate-only helper API."""
+    return forward_event_evidence(observation, threshold, config)[0]
 
 
 def reverse_tail(
@@ -204,3 +222,19 @@ def quiet_width(observation: Observation, start: float, stop: float, tolerance: 
         if cursor >= stop:
             return longest
     return max(longest, stop - cursor)
+
+
+def recurring_peaks(peaks: tuple[PeakFeature, ...], maximum_period_v: float) -> set[float]:
+    """Identify trains of similarly spaced extrema on the terminal wall."""
+    recurring = set()
+    for triple in zip(peaks, peaks[1:], peaks[2:]):
+        a, b, c = (peak.potential_v for peak in triple)
+        first, second = b - a, c - b
+        period = max(first, second)
+        if period > maximum_period_v or abs(first - second) > .20 * period:
+            continue
+        prominences = sorted(peak.prominence for peak in triple)
+        widths = sorted(peak.width_v for peak in triple)
+        if prominences[-1] <= 2 * prominences[1] and widths[-1] <= 2 * widths[1]:
+            recurring.update((a, b, c))
+    return recurring

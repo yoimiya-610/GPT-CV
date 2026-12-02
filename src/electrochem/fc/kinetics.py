@@ -16,7 +16,8 @@ def _matched_pair(a: PeakCandidate, c: PeakCandidate, item: ExperimentTrace,
                   *, primary: bool, config: FcConfig) -> tuple[float, float, float, float] | None:
     pa = a if primary else match_peak(a, item.peaks, config, config.peak_match_tolerance_v)
     pc = c if primary else match_peak(c, item.peaks, config, config.peak_match_tolerance_v)
-    if pa is None or pc is None or pa.source_index >= pc.source_index:
+    window = item.prepared.selected
+    if pa is None or pc is None or window is None or not window.contains_pair(pa, pc):
         return None
     if any(peak.peak_fit is None or peak.peak_fit.potential_v is None or peak.potential_corr_v is None
            or peak.corrected_current_ma is None or peak.snr is None or peak.snr < config.minimum_peak_snr

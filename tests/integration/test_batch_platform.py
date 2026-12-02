@@ -3,22 +3,36 @@ from dataclasses import replace
 import hashlib
 import json
 
+import numpy as np
 import pytest
 from openpyxl import load_workbook
 
 from electrochem import (
     ExperimentConstraints, analyze_esw_batch, analyze_fc_batch, analyze_fc_peaks, recommend_next_experiment,
 )
+from electrochem.batch import run_record
 from electrochem.cli import main
-from electrochem.core import to_json
-from electrochem.esw import analyze_esw
+from electrochem.core import LSVInput, TraceData, TraceMetadata, to_json
+from electrochem.esw import ESWConfig, QualityGrade, analyze_esw, analyze_esw_window
+from electrochem.esw.comparison import combine_window
 from electrochem.simulation import generate_esw_case, generate_fc_case
 from electrochem.simulation.datasets import export_case
+from electrochem.reporting import summary_row
 
 
 def _entry(case, base):
     manifest = export_case(case, base)
     return json.loads(manifest.read_text(encoding="utf-8"))["analysis_input"]
+
+
+def _window_scan(x, current, *, sign, origin):
+    metadata = TraceMetadata(reference_electrode="Synthetic RE", electrode_material="Pt", electrode_area_cm2=1.0,
+                             scan_rate_v_s=.05, r_u_ohm=0.0, ir_compensation_status="none",
+                             sample_state="matched", temperature_k=298.15)
+    trace = TraceData.from_measurements(potential_v=origin + sign * x, current_ma=sign * current,
+                                        time_s=x / .05, metadata=metadata)
+    return LSVInput(sample_id="window", formulation_id="formulation",
+                    direction="anodic" if sign > 0 else "cathodic", trace=trace)
 
 
 def test_python_batch_keeps_order_window_and_in_memory_provenance():
@@ -194,3 +208,74 @@ def test_fc_cli_keeps_blank_and_spike_metadata_independent(tmp_path):
     report = json.loads((matched / "reports" / "0001.json").read_text(encoding="utf-8"))["analysis"]
     assert report["sources"][1]["metadata"]["reference_electrode"] == "Synthetic RE"
     assert report["result"]["e_half_v"] is not None
+
+
+def test_dataset_import_overrides_merge_column_maps_and_units(tmp_path):
+    source = tmp_path / "instrument.csv"
+    source.write_text(
+        "Timestamp,Voltage,Signal\n" + "".join(
+            f"{index * .5:.1f},{3 + index * .001:.3f},{max(0, index - 600) * .000004:.6f}\n"
+            for index in range(1201)
+        ), encoding="utf-8",
+    )
+    common = tmp_path / "common.yaml"
+    common.write_text(
+        "import_config:\n"
+        "  column_map: {potential: Voltage, current: Signal, time: Clock}\n"
+        "  units: {potential: V, current: A, time: ms}\n", encoding="utf-8",
+    )
+    manifest = tmp_path / "dataset.yaml"
+    manifest.write_text(to_json({
+        "schema_version": 1,
+        "samples": [{
+            "method": "esw", "sample_id": "override", "direction": "anodic",
+            "metadata": {"reference_electrode": "Synthetic RE", "electrode_material": "Pt",
+                         "electrode_area_cm2": 1, "r_u_ohm": 0, "ir_compensation_status": "none"},
+            "trace": {"path": source.name, "synthetic": True, "import_config": {
+                "column_map": {"time": "Timestamp"}, "units": {"time": "s"},
+            }},
+        }],
+    }), encoding="utf-8")
+    output = tmp_path / "runs"
+    assert main(["dataset", str(manifest), "--common-config", str(common), "--output-dir", str(output)]) == 0
+    batch_dir, = output.iterdir()
+    batch = json.loads((batch_dir / "batch.json").read_text(encoding="utf-8"))
+    assert batch["samples"][0]["outcome"] == "completed"
+    assert batch["samples"][0]["analysis_status"] == "BOUNDARY_OBSERVED"
+    report = json.loads((batch_dir / batch["samples"][0]["report_path"]).read_text(encoding="utf-8"))["analysis"]
+    config = report["sources"][0]["import_config"]
+    assert config["column_map"] == {"potential": "Voltage", "current": "Signal", "time": "Timestamp"}
+    assert config["units"] == {"potential": "V", "current": "A", "time": "s"}
+    assert {item["field"] for item in report["sources"][0]["conversions"]} >= {"potential", "current", "time"}
+
+
+def test_window_qualifies_quality_roundoff_and_reports_both_censor_bounds():
+    x = np.linspace(0, 1.2, 1201)
+    ramp = 4 * np.maximum(x - .60, 0)
+    anodic = _window_scan(x, ramp, sign=1, origin=3.0)
+    inverted_cathodic = _window_scan(x, ramp, sign=-1, origin=4.4)
+    touching_cathodic = _window_scan(x, ramp, sign=-1, origin=4.25)
+    inverted = run_record(1, "esw-window", (anodic, inverted_cathodic), ESWConfig())
+    assert inverted.result.sustained.width_v is None
+    assert "WINDOW_SUSTAINED_BOUNDARIES_INVERTED" in {flag.code for flag in inverted.result.qc_flags}
+    assert inverted.recommendation.action == "REVIEW_WINDOW_BOUNDARIES"
+    assert summary_row(inverted, None, [], [])["analysis_status"] == "WINDOW_UNRESOLVED"
+
+    touching = run_record(2, "esw-window", (anodic, touching_cathodic), ESWConfig())
+    assert touching.result.sustained.width_v is None
+    assert "WINDOW_SUSTAINED_BOUNDARIES_INVERTED" in {flag.code for flag in touching.result.qc_flags}
+
+    boundary_a, boundary_c = analyze_esw(anodic), analyze_esw(_window_scan(x, ramp, sign=-1, origin=3.0))
+    failed_quality = combine_window(replace(boundary_a, quality_grade=QualityGrade.FAIL), boundary_c)
+    assert failed_quality.sustained.width_v is None
+    assert "WINDOW_SUSTAINED_QUALITY_FAILED" in {flag.code for flag in failed_quality.qc_flags}
+
+    censored_cathodic = _window_scan(x, np.zeros_like(x), sign=-1, origin=3.0)
+    censored = run_record(4, "esw-window", (anodic, censored_cathodic), ESWConfig())
+    row = summary_row(censored, None, [], [])
+    assert censored.result.first.lower_bound_v is not None
+    assert censored.result.sustained.lower_bound_v is not None
+    assert row["esw_first_lower_bound_v"] == censored.result.first.lower_bound_v
+    assert row["esw_first_lower_bound_inclusive"] is False
+    assert row["esw_sustained_lower_bound_v"] == censored.result.sustained.lower_bound_v
+    assert row["esw_sustained_lower_bound_inclusive"] is False
