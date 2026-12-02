@@ -13,6 +13,39 @@ import yaml
 TRACE_FIELDS = ("potential", "current", "current_density", "time", "programmed_potential")
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self._checked_mappings = set()
+
+    def flatten_mapping(self, node):
+        if node not in self._checked_mappings:
+            self._checked_mappings.add(node)
+            keys = set()
+            for key_node, _ in node.value:
+                if key_node.tag in ("tag:yaml.org,2002:merge", "tag:yaml.org,2002:value"):
+                    key = key_node.value
+                else:
+                    key = self.construct_object(key_node)
+                try:
+                    if key in keys:
+                        raise yaml.constructor.ConstructorError(
+                            "while reading this mapping", node.start_mark, f"duplicate key {key!r}", key_node.start_mark,
+                        )
+                    keys.add(key)
+                except TypeError as error:
+                    raise yaml.constructor.ConstructorError(
+                        "while reading this mapping", node.start_mark, "invalid mapping key", key_node.start_mark,
+                    ) from error
+        return super().flatten_mapping(node)
+
+
+def read_yaml(path: str | Path):
+    """Read safe YAML or JSON and report duplicate keys with their location."""
+    with Path(path).open(encoding="utf-8-sig") as stream:
+        return yaml.load(stream, Loader=_UniqueKeyLoader)
+
+
 def _require_positive(**values: float) -> None:
     for name, value in values.items():
         if isinstance(value, bool) or not isfinite(value) or value <= 0:
@@ -154,8 +187,7 @@ _CONFIG_SECTIONS = {
 
 def load_common_config(path: str | Path) -> CommonConfig:
     """Load a partial YAML override and reject unknown or malformed options."""
-    with Path(path).open(encoding="utf-8-sig") as stream:
-        content = yaml.safe_load(stream)
+    content = read_yaml(path)
     if content is None:
         return CommonConfig()
     if not isinstance(content, dict):

@@ -17,6 +17,9 @@ dependencies = [
     "openpyxl>=3.1",
 ]
 
+[project.scripts]
+electrochem = "electrochem.cli:main"
+
 [dependency-groups]
 dev = ["pytest>=8"]
 

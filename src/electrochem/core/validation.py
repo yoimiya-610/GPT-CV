@@ -19,6 +19,16 @@ class TraceQuality:
     qc_flags: tuple[QCFlag, ...]
 
 
+def same_trace_source(left: TraceData, right: TraceData) -> bool:
+    """Identify the same source file and, for workbooks, the same data sheet."""
+    return bool(left.source.sha256 and left.source.sha256 == right.source.sha256
+                and left.source.sheet_name == right.source.sheet_name)
+
+
+def same_recorded_trace(left: TraceData, right: TraceData) -> bool:
+    return left is right or (same_trace_source(left, right) and np.array_equal(left.source_rows, right.source_rows))
+
+
 def measured_total_current_a(trace: TraceData) -> FloatArray | None:
     """Use the recorded total current first, or convert measured density with area."""
     if trace.current_a is not None:
@@ -26,7 +36,8 @@ def measured_total_current_a(trace: TraceData) -> FloatArray | None:
     area = trace.metadata.electrode_area_cm2
     if trace.current_density_ma_cm2 is None or area is None:
         return None
-    return readonly_array(trace.current_density_ma_cm2 * (area / 1000))
+    with np.errstate(over="ignore", invalid="ignore"):
+        return readonly_array(trace.current_density_ma_cm2 * (area / 1000))
 
 
 def _record_samples(
@@ -53,7 +64,8 @@ def validate_trace(trace: TraceData, config: ScanConfig | None = None) -> TraceQ
     density = trace.current_density_ma_cm2
     area = trace.metadata.electrode_area_cm2
     if density is None and total is not None and area is not None:
-        density = readonly_array(total * (1000 / area))
+        with np.errstate(over="ignore", invalid="ignore"):
+            density = readonly_array(total * (1000 / area))
 
     flags = list(trace.qc_flags)
     invalid_potential = ~np.isfinite(trace.potential_v)
@@ -65,11 +77,13 @@ def validate_trace(trace: TraceData, config: ScanConfig | None = None) -> TraceQ
         valid_current |= np.isfinite(density)
     _record_samples(flags, trace, ~valid_current, "INVALID_CURRENT", "current is missing or nonfinite")
     if area is not None and trace.current_a is not None and trace.current_density_ma_cm2 is not None:
-        density_current = trace.current_density_ma_cm2 * (area / 1000)
-        difference = np.abs(trace.current_a - density_current)
-        scale = np.maximum(np.abs(trace.current_a), np.abs(density_current))
-        tolerance = config.current_consistency_floor_a + config.maximum_current_disagreement_fraction * scale
-        _record_samples(flags, trace, difference > tolerance, "CURRENT_CHANNEL_DISAGREEMENT",
+        with np.errstate(over="ignore", invalid="ignore"):
+            density_current = trace.current_density_ma_cm2 * (area / 1000)
+            difference = np.abs(trace.current_a - density_current)
+            scale = np.maximum(np.abs(trace.current_a), np.abs(density_current))
+            tolerance = config.current_consistency_floor_a + config.maximum_current_disagreement_fraction * scale
+        comparable = np.isfinite(trace.current_a) & np.isfinite(density_current)
+        _record_samples(flags, trace, comparable & (difference > tolerance), "CURRENT_CHANNEL_DISAGREEMENT",
                         "recorded current and area-converted density disagree")
     if np.count_nonzero(~invalid_potential & valid_current) < 2:
         flags.append(QCFlag("INSUFFICIENT_VALID_SAMPLES", "Fewer than two usable potential/current samples",

@@ -103,10 +103,10 @@ def _forward_groups(highs: list[Interval], maximum_gap: float) -> list[tuple[flo
     return groups
 
 
-def forward_events(
+def forward_event_evidence(
     observation: Observation, threshold: float, config: ESWConfig,
 ) -> tuple[tuple[EventCandidate, ...], tuple[float, ...], bool]:
-    """Find hysteresis events, unsupported crossings and filter-only overshoot."""
+    """Find hysteresis events, unsupported crossings, and filter-only overshoot."""
     x, y = observation.x, observation.y
     low_threshold = config.hysteresis_fraction * threshold
     high_intervals = level_intervals(x, y, threshold)
@@ -129,10 +129,9 @@ def forward_events(
             if points >= config.minimum_measured_support_points:
                 supported.append((start, width, points))
             else:
-                # Include the samples bracketing the two crossings. A smoothed
-                # excursion with no raw rise can be polynomial filter ringing.
+                # Include the samples bracketing the crossings to distinguish filter ringing from a raw rise.
                 before = max(0, np.searchsorted(x, start, side="right") - 1)
-                after = np.searchsorted(x, end) + 1
+                after = min(x.size, np.searchsorted(x, end) + 1)
                 section = slice(before, after)
                 plausible = (np.any(observation.raw_y[section] >= low_threshold)
                              or np.any(observation.interpolated[section]))
@@ -149,6 +148,11 @@ def forward_events(
             bool(low.end < x[-1] or y[-1] < low_threshold), significant is not None,
         ))
     return tuple(events), tuple(unsupported), filter_overshoot
+
+
+def forward_events(observation: Observation, threshold: float, config: ESWConfig) -> tuple[EventCandidate, ...]:
+    """Return supported events, retaining the original candidate-only helper API."""
+    return forward_event_evidence(observation, threshold, config)[0]
 
 
 def reverse_tail(
@@ -230,7 +234,6 @@ def recurring_peaks(peaks: tuple[PeakFeature, ...], maximum_period_v: float) -> 
         period = max(first, second)
         if period > maximum_period_v or abs(first - second) > .20 * period:
             continue
-        # The last observed ripple can be clipped by the scan endpoint.
         prominences = sorted(peak.prominence for peak in triple)
         widths = sorted(peak.width_v for peak in triple)
         if prominences[-1] <= 2 * prominences[1] and widths[-1] <= 2 * widths[1]:

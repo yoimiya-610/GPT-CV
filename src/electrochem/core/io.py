@@ -12,7 +12,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from unicodedata import normalize
-from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from openpyxl import load_workbook
@@ -49,6 +48,10 @@ _VOLTAGE_REFERENCE = re.compile(r"(\S+)\s+vs\.?\s+(.+)", re.IGNORECASE)
 _UNIT_TOKEN = re.compile(r"[A-Za-zµμ]+(?:[ /·_.]*(?:cm|m)\^?[²2⁻−-]+)*")
 _WHITESPACE_TOKEN = re.compile(r'''"[^"]*"|'[^']*'|\([^()]*\)|\[[^\[\]]*\]|[^\s()[\]]+''')
 _VOLTAGE_FIELDS = {"potential", "programmed_potential"}
+_METADATA_LABELS = {
+    "ocp", "open circuit potential", "electrode area", "area", "scan rate", "ru", "solution resistance",
+    "uncompensated resistance", "reference electrode", "ir compensation status", "dataset kind",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,8 +73,14 @@ def _unit(text: str) -> str:
     text = text.translate(str.maketrans({"²": "2", "⁻": "-", "−": "-", "^": "", "_": "/", "·": " "}))
     text = re.sub(r"\s+", "", text)
     text = re.sub(r"/?(cm|m)-2$", r"/\g<1>2", text)
-    # Accept the legacy lower-case electrical symbols while preserving SI prefixes.
+    # Accept legacy lower-case electrical symbols while preserving SI prefixes.
     return re.sub(r"^([munp]?)([VA])(?=/|$)", lambda match: match[1] + match[2].lower(), text)
+
+
+def _known_unit(text: str) -> bool:
+    # Recognize a unit token before checking its case and dimension for the mapped field.
+    key = _unit(text).casefold()
+    return any(key in factors for _, factors in _UNITS.values())
 
 
 def _recognized_field(text: str) -> str | None:
@@ -100,7 +109,11 @@ def _suffixes(header: str) -> Iterator[tuple[str, str, str]]:
 def _describe_header(header: str) -> tuple[str | None, str | None]:
     if match := _ANNOTATION.fullmatch(header):
         unit = match[2].strip()
-        return _field_with_unit(_recognized_field(match[1]), unit), unit
+        field = _field_with_unit(_recognized_field(match[1]), unit)
+        # Vendor labels may carry qualifiers such as "(filtered)".
+        if field is not None or _known_unit(unit) or _VOLTAGE_REFERENCE.fullmatch(unit):
+            return field, unit
+        return None, None
     field = _recognized_field(header)
     if field is not None:
         return field, None
@@ -116,18 +129,22 @@ def _describe_header(header: str) -> tuple[str | None, str | None]:
 
 
 def _mapped_annotation(header: str, field: str) -> str | None:
+    compact_unit = None
     for _, suffix, separator in _suffixes(header):
-        unit, _ = _unit_and_reference(field, suffix)
-        if _unit(unit) in _UNITS[field][1] or separator == "/" and _UNIT_TOKEN.fullmatch(unit):
+        unit, reference = _unit_and_reference(field, suffix)
+        if reference is not None or _known_unit(unit):
             return suffix
-    return None
+        if compact_unit is None and separator == "/" and _UNIT_TOKEN.fullmatch(unit):
+            compact_unit = suffix
+    return compact_unit
 
 
 def _whitespace_header(line: str, config: ImportConfig) -> tuple[str, ...]:
     tokens = _WHITESPACE_TOKEN.findall(line)
     headers = []
     explicit = set(config.column_map.values())
-    max_words = max(len(label.split()) for label in (*explicit, *(alias for names in _ALIASES.values() for alias in names)))
+    labels = explicit | _METADATA_LABELS | set().union(*_ALIASES.values())
+    max_words = max(len(label.split()) for label in labels)
     index = 0
     while index < len(tokens):
         token = tokens[index]
@@ -140,7 +157,7 @@ def _whitespace_header(line: str, config: ImportConfig) -> tuple[str, ...]:
                 if any(item.startswith(('"', "'", "(", "[")) for item in part[:-1]):
                     continue
                 label = " ".join(part)
-                if label in explicit or _recognized_field(label) or (
+                if label in explicit or _name(label) in _METADATA_LABELS or _recognized_field(label) or (
                     part[-1].startswith(("(", "[")) and _describe_header(label)[0]
                 ):
                     header, stop = label, limit
@@ -233,22 +250,25 @@ def _read_workbook(content: bytes, config: ImportConfig) -> tuple[list[_Row], st
         workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
         try:
             name = config.sheet_name
+            worksheets = {sheet.title: sheet for sheet in workbook.worksheets}
             if name is None:
-                if len(workbook.sheetnames) != 1:
+                if len(worksheets) != 1:
                     raise _error("WORKSHEET_REQUIRED", "Specify the worksheet for a multi-sheet workbook")
-                name = workbook.sheetnames[0]
-            if name not in workbook.sheetnames:
-                raise _error("WORKSHEET_NOT_FOUND", f"No worksheet named {name!r}")
+                name = next(iter(worksheets))
+            if name not in worksheets:
+                raise _error("WORKSHEET_NOT_FOUND", f"No data worksheet named {name!r}")
             rows = [
                 _Row(number, tuple(cells))
                 for number, cells in enumerate(
-                    workbook[name].iter_rows(min_row=config.header_row, values_only=True),
+                    worksheets[name].iter_rows(min_row=config.header_row, values_only=True),
                     config.header_row,
                 )
             ]
         finally:
             workbook.close()
-    except (BadZipFile, InvalidFileException, OSError, KeyError, ParseError) as error:
+    except TraceError:
+        raise
+    except (BadZipFile, InvalidFileException, OSError, KeyError, SyntaxError, ValueError) as error:
         raise _error("INVALID_WORKBOOK", str(error)) from error
     return rows, name
 

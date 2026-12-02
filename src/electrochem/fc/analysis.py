@@ -31,10 +31,11 @@ def _neighboring_peaks(cv: PreparedCV, trace_id: str, config: FcConfig):
     results = {}
     for window in cv.windows:
         if (not window.complete or abs(window.cycle_index - cv.selected.cycle_index) != 1
-                or cv.selected.anodic.acquisition_run != window.anodic.acquisition_run):
+                or cv.selected.first.acquisition_run != window.first.acquisition_run
+                or cv.selected.first.direction is not window.first.direction):
             continue
         curves, flags = window_curves(cv.prepared, window, "spiked", trace_id, config)
-        if not any(flag.severity is Severity.ERROR for flag in (*flags, *window.anodic.qc_flags, *window.cathodic.qc_flags)):
+        if not any(flag.severity is Severity.ERROR for flag in (*flags, *window.first.qc_flags, *window.second.qc_flags)):
             results[window.cycle_index] = detect_candidates(curves, config)
     return results
 

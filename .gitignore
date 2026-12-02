@@ -5,3 +5,5 @@ __pycache__/
 *.py[cod]
 /build/
 /dist/
+/data/synthetic/
+/outputs/

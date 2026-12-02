@@ -35,6 +35,58 @@ def codes(result):
 
 
 @pytest.mark.parametrize("sign", [1, -1])
+def test_unresolved_shoulder_requires_review_but_clean_wall_does_not(sign):
+    x = np.linspace(0, 1.3, 1301)
+    wall = 9 * np.maximum(x - .69, 0)
+    shoulder = wall + gaussian(x, .22, .7967, .019)
+    assert np.all(np.diff(shoulder[x > .70]) > 0)
+    result = analyze_esw(input_data(x, sign * shoulder, sign=sign))
+    event, = result.reaction_events
+    assert event.reaction_class is ReactionClass.OVERLAPPED and not event.peaks
+    assert event.charge is not None and event.charge.partial
+    assert result.diagnostics.overlap.shoulder_potentials_v == pytest.approx((3 + sign * .7967,), abs=.003)
+    assert result.quality_grade is QualityGrade.REVIEW
+    assert "PEAK_WALL_SHOULDER" in codes(result)
+
+    clean = analyze_esw(input_data(x, sign * wall, sign=sign))
+    assert clean.diagnostics.overlap is None
+    assert clean.quality_grade is QualityGrade.PASS
+
+
+def test_periodic_terminal_ripple_is_not_an_isolated_peak_wall_shoulder():
+    x = np.linspace(0, 1.3, 1301)
+    ripple = np.minimum(7 * np.maximum(x - .71, 0), .85) * (1 + .12 * np.sin(143 * (x - .71)))
+    result = analyze_esw(input_data(x, ripple))
+    assert result.diagnostics.overlap is None
+    assert result.quality_grade is QualityGrade.PASS
+    assert result.reaction_events[0].reaction_class is ReactionClass.SUSTAINED_REACTION
+
+
+def test_unsupported_early_excursion_cannot_be_skipped_for_a_first_boundary():
+    x = np.linspace(0, 1.2, 1201)
+    spike = gaussian(x, 1.2, .49, .0002)
+    result = analyze_esw(input_data(x, spike + 4 * np.maximum(x - .60, 0)))
+    assert result.first_onset_potential_v is None
+    assert result.diagnostics.candidate_first_onset_v == pytest.approx(3.625, abs=.002)
+    assert result.onset_potential_v == pytest.approx(3.625, abs=.002)
+    assert "UNSUPPORTED_THRESHOLD_EXCURSION" in codes(result)
+
+
+def test_filter_ringing_is_distinguished_from_a_measured_unsupported_excursion():
+    x = np.linspace(0, 1.2, 601)
+    response = 4 * np.maximum(x - .60, 0)
+    response[0] = -2.6
+    data = input_data(x, -response, sign=-1)
+    config = ESWConfig()
+    config = replace(config, common=replace(config.common, signal=replace(config.common.signal, sg_polyorder=2)))
+    result = analyze_esw(data, config)
+    assert "FILTER_ONLY_THRESHOLD_EXCURSION" in codes(result)
+    assert "UNSUPPORTED_THRESHOLD_EXCURSION" not in codes(result)
+    assert result.first_onset_potential_v == pytest.approx(2.375, abs=.003)
+    assert result.onset_potential_v == pytest.approx(2.375, abs=.003)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
 def test_auxiliary_estimates_remain_distinct_from_primary_threshold(sign):
     x = np.linspace(0, 1.2, 1201)
     baseline = .02 + .2 * x
@@ -349,51 +401,3 @@ def test_workbook_tabs_have_distinct_directional_and_cycle_provenance(tmp_path):
     assert cycle.conditions.comparable and cycle.sustained_boundary_shift_v == pytest.approx(.03)
     duplicate = analyze_esw(replace(anode, cycle2_data=load("anodic"))).cycle_comparison
     assert not duplicate.conditions.comparable and "same_recorded_scan" in duplicate.conditions.mismatches
-
-
-@pytest.mark.parametrize("sign", [1, -1])
-def test_unresolved_shoulder_requires_a_quality_review(sign):
-    x = np.linspace(0, 1.3, 1301)
-    wall = 9 * np.maximum(x - .69, 0)
-    y = wall + gaussian(x, .22, .7967, .019)
-    assert np.all(np.diff(y[x > .70]) > 0)
-    result = analyze_esw(input_data(x, sign * y, sign=sign))
-    event, = result.reaction_events
-    assert event.reaction_class is ReactionClass.OVERLAPPED and not event.peaks
-    assert result.diagnostics.overlap.shoulder_potentials_v == pytest.approx((3 + sign * .7967,), abs=.003)
-    assert result.quality_grade is QualityGrade.REVIEW and "PEAK_WALL_SHOULDER" in codes(result)
-    clean = analyze_esw(input_data(x, sign * wall, sign=sign))
-    assert clean.diagnostics.overlap is None and clean.quality_grade is QualityGrade.PASS
-
-
-def test_periodic_terminal_ripple_is_not_an_isolated_shoulder():
-    x = np.linspace(0, 1.3, 1301)
-    y = np.minimum(7 * np.maximum(x - .71, 0), .85) * (1 + .12 * np.sin(143 * (x - .71)))
-    result = analyze_esw(input_data(x, y))
-    assert result.diagnostics.overlap is None
-    assert result.quality_grade is QualityGrade.PASS
-    assert result.reaction_events[0].reaction_class is ReactionClass.SUSTAINED_REACTION
-
-
-def test_unsupported_early_excursion_cannot_be_skipped_for_exact_first_boundary():
-    x = np.linspace(0, 1.2, 1201)
-    y = gaussian(x, 1.2, .49, .0002) + 4 * np.maximum(x - .60, 0)
-    result = analyze_esw(input_data(x, y))
-    assert result.first_onset_potential_v is None
-    assert result.diagnostics.candidate_first_onset_v == pytest.approx(3.625)
-    assert result.onset_potential_v == pytest.approx(3.625)
-    assert "UNSUPPORTED_THRESHOLD_EXCURSION" in codes(result)
-
-
-def test_filter_ringing_after_opposite_polarity_vertex_cannot_erase_first_boundary():
-    x = np.linspace(0, 1.2, 601)
-    y = 4 * np.maximum(x - .60, 0)
-    y[0] = -2.6
-    data = input_data(x, -y, sign=-1)
-    config = ESWConfig()
-    config = replace(config, common=replace(config.common, signal=replace(config.common.signal, sg_polyorder=2)))
-    result = analyze_esw(data, config)
-    assert "FILTER_ONLY_THRESHOLD_EXCURSION" in codes(result)
-    assert "UNSUPPORTED_THRESHOLD_EXCURSION" not in codes(result)
-    assert result.first_onset_potential_v == pytest.approx(2.375)
-    assert result.onset_potential_v == pytest.approx(2.375)

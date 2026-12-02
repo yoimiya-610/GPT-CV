@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from electrochem.esw import ESWConfig
-from electrochem.esw.events import Observation, forward_events, level_intervals, quiet_width, reverse_tail
+from electrochem.esw.events import Observation, forward_event_evidence, forward_events, level_intervals, quiet_width, reverse_tail
 
 
 def observation(x, y, *, raw=None, interpolated=None):
@@ -60,8 +60,8 @@ def test_raw_sample_support_rejects_synthetic_interpolated_plateau():
     interpolated[-1] = False
     candidate = observation(x, y, interpolated=interpolated)
     assert reverse_tail(candidate, .10, ESWConfig()) is None
-    events, unsupported, overshoot = forward_events(candidate, .10, ESWConfig())
-    assert not events
+    events, unsupported, overshoot = forward_event_evidence(candidate, .10, ESWConfig())
+    assert not events and not forward_events(candidate, .10, ESWConfig())
     assert unsupported == pytest.approx((.0995,))
     assert not overshoot
 
@@ -69,7 +69,9 @@ def test_raw_sample_support_rejects_synthetic_interpolated_plateau():
 def test_hysteresis_records_high_onset_and_low_exit_separately():
     x = np.linspace(0, .20, 201)
     y = np.interp(x, [.0, .03, .06, .12, .16, .20], [.0, .0, .2, .2, .0, .0])
-    (event,), unsupported, overshoot = forward_events(observation(x, y), .10, ESWConfig())
+    candidate = observation(x, y)
+    (event,), unsupported, overshoot = forward_event_evidence(candidate, .10, ESWConfig())
+    assert forward_events(candidate, .10, ESWConfig()) == (event,)
     assert not unsupported and not overshoot
     assert event.significant and event.closes and event.crossing_observed
     assert event.start_x == pytest.approx(.045)

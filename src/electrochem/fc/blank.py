@@ -8,7 +8,8 @@ from unicodedata import normalize
 import numpy as np
 
 from electrochem.core import CVInput, CVTrace, Direction, QCFlag, Severity, detect_peaks, mad_sigma
-from electrochem.core.models import readonly_array, same_recorded_trace
+from electrochem.core.models import readonly_array
+from electrochem.core.validation import same_recorded_trace
 
 from .config import FcConfig
 from .cycles import PreparedCV
@@ -27,6 +28,8 @@ def compare_blank(
         return BlankComparison(False, False, (), (), None, None, ())
     a, b = spiked.trace.metadata, blank.trace.metadata
     mismatch, missing, flags = [], [], []
+    if spiked.trace.source.synthetic != blank.trace.source.synthetic:
+        mismatch.append("data_origin")
     alignment = value.blank_reference_alignment
     if alignment is not None:
         if (abs(alignment.offset_blank_to_sample_v) > config.blank_maximum_reference_shift_v
@@ -83,6 +86,9 @@ def compare_blank(
             mismatch.append(name)
     if sample_cv.selection.cycle_index != blank_cv.selection.cycle_index:
         mismatch.append("cycle_index")
+    if (sample_cv.selected is not None and blank_cv.selected is not None
+            and sample_cv.selected.first.direction is not blank_cv.selected.first.direction):
+        mismatch.append("sweep_order")
     sample_switch, blank_switch = sample_cv.selection.switch_analysis_v, blank_cv.selection.switch_analysis_v
     if sample_switch is None or blank_switch is None:
         missing.append("switching_potential")

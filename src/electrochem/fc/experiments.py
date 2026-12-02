@@ -8,7 +8,7 @@ from unicodedata import normalize
 import numpy as np
 
 from electrochem.core import CVInput, CVTrace, Severity
-from electrochem.core.models import same_recorded_trace
+from electrochem.core.validation import same_recorded_trace
 
 from .config import FcConfig
 from .cycles import PreparedCV, prepare_cv
@@ -51,6 +51,8 @@ def trace_conditions(main: CVTrace, other: CVTrace, formulation: str, config: Fc
     """Compare acquisition conditions other than deliberately varied dose/rate."""
     left, right = main.trace.metadata, other.trace.metadata
     issues = []
+    if main.trace.source.synthetic != other.trace.source.synthetic:
+        issues.append("data_origin")
     for name in ("reference_electrode", "electrode_material", "electrode_preparation", "sample_state"):
         a, b = label(getattr(left, name)), label(getattr(right, name))
         if not a or not b or a != b:
@@ -109,6 +111,8 @@ def prepare_experiments(
             curve = blank if is_blank else prepare_cv(item, config, "spiked", desired_cycle=prepared.selection.cycle_index)
             if not curve.selection.complete or not prepared.selection.complete:
                 reasons.append("cycle_quality")
+            elif curve.selected.first.direction is not prepared.selected.first.direction:
+                reasons.append("sweep_order")
             elif (curve.selection.switch_analysis_v is None or prepared.selection.switch_analysis_v is None
                   or abs(curve.selection.switch_analysis_v + offset - prepared.selection.switch_analysis_v)
                   > config.blank_switch_potential_tolerance_v):

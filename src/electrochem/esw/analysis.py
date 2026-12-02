@@ -24,7 +24,9 @@ from .background import select_background
 from .charge import add_event_charges
 from .comparison import combine_window, compare_cycles
 from .config import ESWConfig
-from .events import EventCandidate, Observation, TailCandidate, forward_events, quiet_width, recurring_peaks, reverse_tail
+from .events import (
+    EventCandidate, Observation, TailCandidate, forward_event_evidence, quiet_width, recurring_peaks, reverse_tail,
+)
 from .methods import add_auxiliary_estimates
 from .models import (
     BaselineCandidate,
@@ -290,7 +292,7 @@ def _assess(
     earliest_unsupported = None
     filter_overshoot = False
     for index, observation in enumerate(observations):
-        candidates, unsupported, overshoot = forward_events(observation, threshold, config)
+        candidates, unsupported, overshoot = forward_event_evidence(observation, threshold, config)
         filter_overshoot |= overshoot
         if unsupported and earliest_unsupported is None:
             earliest_unsupported = unsupported[0]

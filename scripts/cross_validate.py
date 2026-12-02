@@ -96,6 +96,8 @@ def analyze_pair(api, data, config, *, name, rows=None):
         gemini_comparison = next((direction for check in gemini.cycle_comparisons
                                   if check.initial_cycle == cycle.cycle for direction in check.directions
                                   if direction.direction is branch.raw.direction), None)
+        gemini_event = branch.events[-1] if branch.events else None
+        gpt_charge = gpt.reaction_events[-1].charge if gpt.reaction_events else None
         results.append({
             "sign": branch.raw.direction.sign,
             "gemini_first_status": branch.first.status.value,
@@ -105,7 +107,8 @@ def analyze_pair(api, data, config, *, name, rows=None):
             "gemini_limit": [limit.operator, limit.potential_v] if limit else None,
             "gemini_events": [event.classification.value for event in branch.events],
             "gemini_peaks_v": [peak.potential_v for event in branch.events for peak in event.peaks if peak.potential_v is not None],
-            "gemini_charge": branch.events[-1].charge if branch.events else None,
+            "gemini_charge": gemini_event.charge if gemini_event else None,
+            "gemini_charge_unit": gemini_event.charge_unit if gemini_event else None,
             "gemini_cycle2_charge_ratio": [peak.charge_magnitude_ratio for peak in gemini_comparison.peak_changes]
             if gemini_comparison else [],
             "gpt_status": gpt.status.value,
@@ -115,7 +118,8 @@ def analyze_pair(api, data, config, *, name, rows=None):
             "gpt_limit": [gpt.censoring_relation, gpt.censored_limit_v] if gpt.censored_limit_v is not None else None,
             "gpt_events": [event.reaction_class.value for event in gpt.reaction_events],
             "gpt_peaks_v": [peak.e_peak_v for peak in gpt.localized_reaction_peaks],
-            "gpt_charge": (gpt.reaction_events[-1].charge.value if gpt.reaction_events and gpt.reaction_events[-1].charge else None),
+            "gpt_charge": gpt_charge.value if gpt_charge else None,
+            "gpt_charge_unit": gpt_charge.unit if gpt_charge else None,
             "gpt_mode": gpt.current_mode.value if gpt.current_mode else None,
             "gpt_flags": sorted({flag.code for flag in gpt.qc_flags}),
             "gpt_cycle2_attenuation": [peak.charge_attenuation_fraction for peak in comparison.peak_comparisons] if comparison else [],
@@ -214,6 +218,9 @@ def verify(matrix):
     assert abs(cv["gemini_window_v"] - cv["gpt_window_v"]) < .001
     assert .58 < cv["branches"][0]["gpt_cycle2_attenuation"][0] < .65
     assert files["14_no_electrode_area"]["branches"][0]["gpt_mode"] == "mA"
+    current_mode = files["14_current_mode"]["branches"][0]
+    assert current_mode["gpt_charge_unit"] == "mC" and current_mode["gemini_charge_unit"] == "C"
+    assert np.isclose(current_mode["gpt_charge"], 1000 * current_mode["gemini_charge"], rtol=1e-9, atol=1e-12)
 
     stress = {entry["case"]: entry["branches"][0] for entry in matrix["stress"]}
     for entry in matrix["stress"]:
@@ -222,6 +229,7 @@ def verify(matrix):
             for engine in ("gemini", "gpt"):
                 assert np.isclose(branch[f"{engine}_sustained_v"], truth, rtol=0, atol=.001)
         if (charge := entry.get("absolute_charge_truth_mc_cm2")) is not None:
+            assert branch["gpt_charge_unit"] == branch["gemini_charge_unit"] == "mC/cm²"
             assert np.isclose(branch["gemini_charge"], branch["sign"] * charge)
             assert np.isclose(branch["gpt_charge"], charge)
     shoulder = stress["monotonic_shoulder"]
