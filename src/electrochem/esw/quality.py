@@ -199,8 +199,9 @@ def grade_result(result: ESWResult) -> ESWResult:
     severe = tuple(dict.fromkeys(flag.code for flag in flags if flag.severity is Severity.ERROR))
     needs_review = {
         "BASELINE_UNRELIABLE", "HIGH_IR_DROP", "IR_COMPENSATION_UNKNOWN", "IR_RESISTANCE_MISSING",
-        "IR_FRACTION_MISSING", "IR_TOTAL_CURRENT_UNAVAILABLE", "REFERENCE_ELECTRODE_UNDECLARED",
-        "CURRENT_CHANNEL_DISAGREEMENT", "UNCERTAINTY_HIGH", "CYCLE_BOUNDARY_SHIFT",
+        "IR_FRACTION_MISSING", "IR_TOTAL_CURRENT_UNAVAILABLE", "IR_COMPENSATION_AMOUNT_DISAGREEMENT",
+        "REFERENCE_ELECTRODE_UNDECLARED", "CURRENT_CHANNEL_DISAGREEMENT", "UNCERTAINTY_HIGH", "CYCLE_BOUNDARY_SHIFT",
+        "PEAK_WALL_SHOULDER", "UNSUPPORTED_THRESHOLD_EXCURSION",
     }
     review_reasons = tuple(dict.fromkeys(flag.code for flag in flags if flag.code in needs_review))
     if result.status not in (ESWStatus.CENSORED, ESWStatus.BOUNDARY_OBSERVED):

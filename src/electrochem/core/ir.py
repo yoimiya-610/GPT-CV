@@ -21,7 +21,8 @@ class IRResult:
     qc_flags: tuple[QCFlag, ...]
 
 
-def _remaining_resistance(metadata: TraceMetadata) -> tuple[float | None, QCFlag | None]:
+def remaining_resistance(metadata: TraceMetadata) -> tuple[float | None, QCFlag | None]:
+    """Validate compensation metadata without assuming a current waveform."""
     status = metadata.ir_compensation_status
     fraction = metadata.ir_compensation_fraction
     measured = metadata.r_u_ohm
@@ -53,32 +54,42 @@ def _remaining_resistance(metadata: TraceMetadata) -> tuple[float | None, QCFlag
         )
     if status is IRStatus.PARTIAL and instrument >= measured:
         return None, conflict
-    return max(0.0, measured - instrument), None
+    if status is IRStatus.FULL:
+        return (0.0, None) if isclose(instrument, measured, rel_tol=1e-12) else (None, conflict)
+    finding = None
+    if fraction is not None and not isclose(instrument, fraction * measured, rel_tol=0.01):
+        finding = QCFlag(
+            "IR_COMPENSATION_AMOUNT_DISAGREEMENT",
+            "The explicit instrument compensation resistance differs from the recorded fraction and is used",
+            value=instrument - fraction * measured, unit="ohm",
+        )
+    return max(0.0, measured - instrument), finding
 
 
 def apply_ir(trace: TraceData, config: IRConfig | None = None) -> IRResult:
     """Apply only the demonstrably remaining correction and preserve the raw axis."""
     config = IRConfig() if config is None else config
-    resistance, finding = _remaining_resistance(trace.metadata)
+    resistance, finding = remaining_resistance(trace.metadata)
+    metadata_flags = () if finding is None else (finding,)
     if resistance is None:
-        return IRResult(None, None, None, None, () if finding is None else (finding,))
+        return IRResult(None, None, None, None, metadata_flags)
     if resistance == 0:
         drop = np.where(np.isfinite(trace.potential_v), 0.0, np.nan)
-        return IRResult(trace.potential_v, readonly_array(drop), 0.0, 0.0, ())
+        return IRResult(trace.potential_v, readonly_array(drop), 0.0, 0.0, metadata_flags)
 
     current = measured_total_current_a(trace)
     if current is None:
         finding = QCFlag("IR_TOTAL_CURRENT_UNAVAILABLE", "Density-only compensation requires a geometric electrode area")
-        return IRResult(None, None, resistance, None, (finding,))
+        return IRResult(None, None, resistance, None, (*metadata_flags, finding))
     with np.errstate(over="ignore", invalid="ignore"):
         drop = current * resistance
         corrected = trace.potential_v - drop
     usable = np.isfinite(corrected) & np.isfinite(drop)
     if not np.any(usable):
         finding = QCFlag("IR_TOTAL_CURRENT_UNAVAILABLE", "No valid current/potential pair supports compensation", Severity.ERROR)
-        return IRResult(None, None, resistance, None, (finding,))
+        return IRResult(None, None, resistance, None, (*metadata_flags, finding))
     maximum = float(np.max(np.abs(drop[usable])))
-    flags = []
+    flags = list(metadata_flags)
     if maximum > config.high_ir_drop_v:
         flags.append(QCFlag("HIGH_IR_DROP", "Maximum absolute remaining ohmic drop exceeds the configured threshold",
                             value=maximum, unit="V"))

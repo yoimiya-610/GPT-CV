@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from electrochem.core import LSVInput, SourceInfo, TraceData, TraceMetadata, to_json
-from electrochem.esw import CurrentMode, ESWConfig, ESWStatus, ReactionClass, analyze_esw, load_esw_config
+from electrochem.esw import CurrentMode, ESWConfig, ESWStatus, QualityGrade, ReactionClass, analyze_esw, load_esw_config
 
 
 def lsv(x, reaction, *, sign=1, density=True, ocp=None, baseline=None, metadata=None, origin=3.0):
@@ -50,6 +50,8 @@ def test_clean_sweep_recovers_analytical_threshold_boundary(sign, irregular):
     assert result.onset_potential_v == pytest.approx(true_e, abs=.002)
     assert result.sustained_reaction_region.above_threshold_fraction == pytest.approx(1)
     assert result.diagnostics.forward_sustained_onset_v == pytest.approx(true_e, abs=.002)
+    assert result.reaction_events[-1].charge.value is not None
+    assert result.reaction_events[-1].charge.unit == "mC/cm²"
     assert result.censored_limit_v is None
     assert result.diagnostics.segments[0].normalized_first_derivative[-30] == pytest.approx(4, abs=.01)
 
@@ -92,6 +94,7 @@ def test_local_peak_alone_preserves_first_but_censors_sustained():
     assert result.first_onset_potential_v < 3.42
     assert result.onset_potential_v is None
     assert result.censored_limit_v == 4
+    assert "CENSORED_NO_SUSTAINED_ONSET" in codes(result)
     assert result.localized_reaction_peaks[0].reaction_class is ReactionClass.LOCAL_PEAK
 
 
@@ -117,11 +120,13 @@ def test_terminal_single_sample_spike_cannot_fabricate_any_boundary():
     response = np.zeros_like(x)
     response[-1] = 2.0
     result = analyze_esw(lsv(x, response))
-    assert result.status is ESWStatus.CENSORED
+    assert result.status is ESWStatus.REVIEW
+    assert result.censored_limit_v is None
+    assert not result.first_reaction_censored
     assert result.first_onset_potential_v is None
     assert result.onset_potential_v is None
-    assert not result.reaction_events
     assert "UNSUPPORTED_THRESHOLD_EXCURSION" in codes(result)
+    assert not result.reaction_events
 
 
 def test_early_current_decay_with_residual_is_passivation_like():
@@ -258,6 +263,23 @@ def test_sustained_wall_overlap_retains_candidate_and_peak_information():
     assert "PEAK_WALL_OVERLAP" in codes(result)
     assert result.localized_reaction_peaks[0].reaction_class is ReactionClass.OVERLAPPED
     assert result.localized_reaction_peaks[0].e_peak_v == pytest.approx(3.65, abs=.002)
+
+
+def test_monotonic_growth_shoulder_is_not_released_as_a_clean_boundary():
+    x = np.linspace(0, 1.3, 1301)
+    potential = .8 + x
+    response = 9 * np.maximum(x - .69, 0) + gaussian(x, .7967, .019, .22)
+    current = .37 * (.008 + .055 * x + response)
+    metadata = TraceMetadata(reference_electrode="Li/Li+", electrode_material="Pt", electrode_area_cm2=.37,
+                             scan_rate_v_s=.1, r_u_ohm=0, ir_compensation_status="none")
+    trace = TraceData.from_measurements(potential_v=potential, current_ma=current, time_s=x / .1, metadata=metadata)
+    result = analyze_esw(LSVInput(sample_id="shoulder", formulation_id="synthetic", trace=trace,
+                                  direction="anodic"))
+    assert result.diagnostics.overlap is not None
+    assert result.diagnostics.overlap.shoulder_potentials_v
+    assert result.quality_grade is QualityGrade.REVIEW
+    assert "PEAK_WALL_OVERLAP" in codes(result)
+    assert result.onset_potential_v is not None
 
 
 def test_ohmic_axis_distortion_keeps_candidate_without_publishable_boundary():

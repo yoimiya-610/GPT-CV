@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from electrochem.core import CVInput, CVTrace, IRStatus, detect_peaks, fit_robust_line, mad_sigma, refine_peak, smooth_and_differentiate
+from electrochem.core import (
+    CVInput, CVTrace, IRStatus, detect_peaks, fit_robust_line, mad_sigma, refine_peak, smooth_and_differentiate,
+)
+from electrochem.core.ir import remaining_resistance
 
 from .config import FcConfig
 from .experiments import label, same_level
@@ -18,6 +21,8 @@ def prepare_swv(sample: CVInput, primary: CVTrace, config: FcConfig) -> SWVDiagn
     trace = supplied.net_current_trace
     left, right = primary.trace.metadata, trace.metadata
     reasons = []
+    if primary.trace.source.synthetic != trace.source.synthetic:
+        reasons.append("data_origin")
     for name in ("reference_electrode", "reference_scale_id", "electrode_material"):
         a, b = label(getattr(left, name)), label(getattr(right, name))
         if a != b or not a and name != "reference_scale_id":
@@ -29,9 +34,14 @@ def prepare_swv(sample: CVInput, primary: CVTrace, config: FcConfig) -> SWVDiagn
         reasons.append("formulation_id")
     if not same_level(supplied.fc_concentration_mm, primary.fc_concentration_mm, config.level_match_relative_tolerance):
         reasons.append("fc_concentration_mm")
-    if not (right.ir_compensation_status is IRStatus.FULL
-            or right.ir_compensation_status is IRStatus.NONE and right.r_u_ohm == 0):
+    zero_expected = right.ir_compensation_status is IRStatus.FULL or (
+        right.ir_compensation_status is IRStatus.NONE and right.r_u_ohm == 0
+    )
+    residual, ir_finding = remaining_resistance(right)
+    if not zero_expected or residual != 0 or ir_finding is not None:
         reasons.append("verified_axis_without_net_current_ir")
+        if ir_finding is not None:
+            reasons.append(ir_finding.code)
     y = trace.current_ma
     unit = "mA"
     if y is None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 from math import isfinite
+from numbers import Integral
 from typing import Any
 
 import numpy as np
@@ -108,17 +109,18 @@ class TraceMetadata:
         object.__setattr__(self, "ir_compensation_status", IRStatus(self.ir_compensation_status))
         for name in ("electrode_area_cm2", "scan_rate_v_s", "temperature_k"):
             value = getattr(self, name)
-            if value is not None and (not isfinite(value) or value <= 0):
+            if value is not None and (isinstance(value, (bool, np.bool_)) or not isfinite(value) or value <= 0):
                 raise ValueError(f"{name} must be finite and positive")
         for name in ("r_u_ohm", "instrument_compensation_ohm", "r_u_uncertainty_ohm"):
             value = getattr(self, name)
-            if value is not None and (not isfinite(value) or value < 0):
+            if value is not None and (isinstance(value, (bool, np.bool_)) or not isfinite(value) or value < 0):
                 raise ValueError(f"{name} must be finite and nonnegative")
         fraction = self.ir_compensation_fraction
-        if fraction is not None and not 0 <= fraction <= 1:
+        if fraction is not None and (isinstance(fraction, (bool, np.bool_)) or not 0 <= fraction <= 1):
             raise ValueError("ir_compensation_fraction must be between zero and one")
-        if self.cycle_index is not None and self.cycle_index < 1:
-            raise ValueError("cycle_index is one-based")
+        cycle = self.cycle_index
+        if cycle is not None and (isinstance(cycle, (bool, np.bool_)) or not isinstance(cycle, Integral) or cycle < 1):
+            raise ValueError("cycle_index must be a positive one-based integer")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)

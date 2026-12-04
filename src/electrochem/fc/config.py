@@ -7,9 +7,8 @@ from math import isfinite
 from pathlib import Path
 from typing import Literal
 
-import yaml
-
 from electrochem.core import CommonConfig
+from electrochem.core.config import read_yaml
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -199,8 +198,7 @@ class FcConfig:
 
 def load_fc_config(path: str | Path, *, common: CommonConfig | None = None) -> FcConfig:
     """Load a partial Fc YAML override with explicit validation."""
-    with Path(path).open(encoding="utf-8-sig") as stream:
-        values = yaml.safe_load(stream)
+    values = read_yaml(path)
     if values is None:
         values = {}
     if not isinstance(values, dict):

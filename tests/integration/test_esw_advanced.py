@@ -4,8 +4,9 @@ from math import erf, pi, sqrt
 
 import numpy as np
 import pytest
+from openpyxl import Workbook
 
-from electrochem.core import LSVInput, TraceData, TraceMetadata, to_json
+from electrochem.core import ImportConfig, LSVInput, TraceData, TraceMetadata, read_trace, to_json
 from electrochem.esw import ESWConfig, ESWStatus, QualityGrade, ReactionClass, analyze_esw, analyze_esw_window
 
 
@@ -31,6 +32,58 @@ def input_data(x, y, *, sign=1, metadata=None, rate=True, time=True, raw=None, n
 
 def codes(result):
     return {flag.code for flag in result.qc_flags}
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_unresolved_shoulder_requires_review_but_clean_wall_does_not(sign):
+    x = np.linspace(0, 1.3, 1301)
+    wall = 9 * np.maximum(x - .69, 0)
+    shoulder = wall + gaussian(x, .22, .7967, .019)
+    assert np.all(np.diff(shoulder[x > .70]) > 0)
+    result = analyze_esw(input_data(x, sign * shoulder, sign=sign))
+    event, = result.reaction_events
+    assert event.reaction_class is ReactionClass.OVERLAPPED and not event.peaks
+    assert event.charge is not None and event.charge.partial
+    assert result.diagnostics.overlap.shoulder_potentials_v == pytest.approx((3 + sign * .7967,), abs=.003)
+    assert result.quality_grade is QualityGrade.REVIEW
+    assert "PEAK_WALL_SHOULDER" in codes(result)
+
+    clean = analyze_esw(input_data(x, sign * wall, sign=sign))
+    assert clean.diagnostics.overlap is None
+    assert clean.quality_grade is QualityGrade.PASS
+
+
+def test_periodic_terminal_ripple_is_not_an_isolated_peak_wall_shoulder():
+    x = np.linspace(0, 1.3, 1301)
+    ripple = np.minimum(7 * np.maximum(x - .71, 0), .85) * (1 + .12 * np.sin(143 * (x - .71)))
+    result = analyze_esw(input_data(x, ripple))
+    assert result.diagnostics.overlap is None
+    assert result.quality_grade is QualityGrade.PASS
+    assert result.reaction_events[0].reaction_class is ReactionClass.SUSTAINED_REACTION
+
+
+def test_unsupported_early_excursion_cannot_be_skipped_for_a_first_boundary():
+    x = np.linspace(0, 1.2, 1201)
+    spike = gaussian(x, 1.2, .49, .0002)
+    result = analyze_esw(input_data(x, spike + 4 * np.maximum(x - .60, 0)))
+    assert result.first_onset_potential_v is None
+    assert result.diagnostics.candidate_first_onset_v == pytest.approx(3.625, abs=.002)
+    assert result.onset_potential_v == pytest.approx(3.625, abs=.002)
+    assert "UNSUPPORTED_THRESHOLD_EXCURSION" in codes(result)
+
+
+def test_filter_ringing_is_distinguished_from_a_measured_unsupported_excursion():
+    x = np.linspace(0, 1.2, 601)
+    response = 4 * np.maximum(x - .60, 0)
+    response[0] = -2.6
+    data = input_data(x, -response, sign=-1)
+    config = ESWConfig()
+    config = replace(config, common=replace(config.common, signal=replace(config.common.signal, sg_polyorder=2)))
+    result = analyze_esw(data, config)
+    assert "FILTER_ONLY_THRESHOLD_EXCURSION" in codes(result)
+    assert "UNSUPPORTED_THRESHOLD_EXCURSION" not in codes(result)
+    assert result.first_onset_potential_v == pytest.approx(2.375, abs=.003)
+    assert result.onset_potential_v == pytest.approx(2.375, abs=.003)
 
 
 @pytest.mark.parametrize("sign", [1, -1])
@@ -77,6 +130,8 @@ def test_local_peak_charge_uses_actual_time_with_direction_normalization(sign):
     result = analyze_esw(input_data(x, y, sign=sign))
     event, = result.reaction_events
     peak, = result.localized_reaction_peaks
+    assert peak.source_index == 400
+    assert peak.source_row == result.diagnostics.prepared.trace.source_rows[400]
     charge = event.charge
     assert event.reaction_class is ReactionClass.LOCAL_PEAK
     assert charge.basis == "time" and charge.unit == "mC/cm²"
@@ -279,3 +334,70 @@ def test_empty_signal_does_not_gain_boundary_evidence_from_absent_overlap():
     assert result.status is ESWStatus.INVALID_DATA
     assert result.confidence_score == 0.0
     assert result.quality_grade is QualityGrade.FAIL
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_sustained_event_has_partial_acquisition_charge(sign):
+    x = np.linspace(0, 1.2, 1201)
+    result = analyze_esw(input_data(x, sign * 4 * np.maximum(x - .60, 0), sign=sign))
+    event, = result.reaction_events
+    assert not event.peaks and event.reaction_class is ReactionClass.SUSTAINED_REACTION
+    assert event.charge.partial and event.charge.basis == "time"
+    assert event.charge.unit == "mC/cm²"
+    assert event.charge.interval_v == pytest.approx((3 + sign * .625, 3 + sign * 1.2))
+    assert event.charge.value == pytest.approx(2 * (.60**2 - .025**2) / .05)
+
+
+def test_window_quality_and_zero_width_do_not_promote_directional_evidence():
+    x = np.linspace(0, 1.2, 1201)
+    wall = 4 * np.maximum(x - .60, 0)
+    anode, cathode = input_data(x, wall), input_data(x, -wall, sign=-1)
+    touching = replace(cathode, trace=replace(cathode.trace, potential_v=cathode.trace.potential_v + 1.25))
+    result = analyze_esw_window(anode, touching)
+    assert result.anodic.onset_potential_v == pytest.approx(result.cathodic.onset_potential_v)
+    assert result.first.width_v is result.sustained.width_v is None
+    assert "WINDOW_SUSTAINED_BOUNDARIES_INVERTED" in codes(result)
+
+    result = analyze_esw_window(anode, cathode, ESWConfig(boundary_score_weights=(0, 0, 0, 0, 0, 0, 1)))
+    assert result.anodic.quality_grade is QualityGrade.FAIL
+    assert result.anodic.first_onset_potential_v is not None
+    assert result.first.width_v is None
+    assert "WINDOW_FIRST_QUALITY_FAILED" in codes(result)
+
+    low = input_data(x, .19 * np.maximum(x - .8, 0))
+    config = ESWConfig(sensitivity_thresholds_ma_cm2=(.01,), censor_score_weights=(0, 0, 0, 1))
+    result = analyze_esw_window(low, cathode, config)
+    assert result.anodic.status is ESWStatus.CENSORED and result.anodic.quality_grade is QualityGrade.FAIL
+    assert result.anodic.censored_limit_v is not None
+    assert result.first.lower_bound_v is result.sustained.lower_bound_v is None
+    assert "WINDOW_SUSTAINED_QUALITY_FAILED" in codes(result)
+
+
+def test_workbook_tabs_have_distinct_directional_and_cycle_provenance(tmp_path):
+    path = tmp_path / "measurements.xlsx"
+    x = np.linspace(0, 1.2, 1201)
+    wall = 4 * np.maximum(x - .6, 0)
+    anodic = input_data(x, wall)
+    cathodic = input_data(x, -wall, sign=-1)
+    later = input_data(x, 4 * np.maximum(x - .63, 0))
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    for name, sweep in (("anodic", anodic), ("cathodic", cathodic), ("later", later)):
+        sheet = workbook.create_sheet(name)
+        sheet.append(("E/V", "I/mA", "time/s"))
+        for row in zip(sweep.trace.potential_v, sweep.trace.current_density_ma_cm2, sweep.trace.time_s):
+            sheet.append(tuple(map(float, row)))  # area = 1 cm² in this fixture
+    workbook.save(path)
+    workbook.close()
+
+    def load(name):
+        return read_trace(path, ImportConfig(sheet_name=name), metadata=anodic.trace.metadata, synthetic=True)
+
+    anode = replace(anodic, trace=load("anodic"))
+    window = analyze_esw_window(anode, replace(cathodic, trace=load("cathodic")))
+    assert window.conditions.comparable and window.sustained.width_v == pytest.approx(1.25)
+    assert "WINDOW_SHARED_SCAN_HISTORY" not in codes(window)
+    cycle = analyze_esw(replace(anode, cycle2_data=load("later"))).cycle_comparison
+    assert cycle.conditions.comparable and cycle.sustained_boundary_shift_v == pytest.approx(.03)
+    duplicate = analyze_esw(replace(anode, cycle2_data=load("anodic"))).cycle_comparison
+    assert not duplicate.conditions.comparable and "same_recorded_scan" in duplicate.conditions.mismatches
