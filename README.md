@@ -322,29 +322,35 @@ flowchart TD
 
 例如，合成用例 `fc_ideal` 通过判定并输出约 **0.0123 V** 的 `e_half_v`。缺少归属对照的 `fc_without_identity_controls` 有相近的候选中点，状态为 `IDENTITY_UNCERTAIN`，`e_half_v` 留空。
 
-#### 仅识别 Fc 峰位时的实测流程
+#### Fc 峰位识别示例
 
 在 `analysis.result.top_candidates` 查看优先和竞争峰对。使用峰对中的 `anodic.potential_v`、`cathodic.potential_v` 记录氧化峰 `Epa` 和还原峰 `Epc`。两峰的 `source_index` 是从 0 开始的原始样本索引，可在 `analysis.result.diagnostics.prepared_spiked.trace.source_rows` 中查找对应的原始文件行号。单支候选可在 `analysis.result.diagnostics.native_peaks` 中查看，缺失峰及峰间距留空。`e_half_v` 只在通过内标发布条件时填写，峰位仍可在候选或诊断中读取。
 
-下图以已审查的 **73 条文件名标注 5 mM Fc 的 CHI760E CV** 为例。带仪器前言的 TXT 应用各文件中 `Potential/V, Current/A` 所在的实际行号设置 `import_config.header_row`。默认峰突出度配置为 `minimum_peak_prominence_ma: 0.005`。图中的两个更低门槛是该批次的人工复查设置，需要分别重跑分析。
+下图用 A、B、C 三条示例曲线展示峰位识别。带仪器前言的 TXT 可用 `import_config.header_row` 指定数据表头。弱峰复查时，可降低 `minimum_peak_prominence_ma` 并重跑分析。
 
 ```mermaid
 flowchart TD
-    A["73 条 CHI760E CV<br/>定位 TXT 数据表头"] --> B["选取完整第二圈<br/>分开氧化支和还原支"]
-    B --> C["用默认峰突出度 5 µA 找峰<br/>在同一圈内配对"]
-    C --> D{"默认配对结果"}
-    D -->|"62 条"| E["记录优先峰对"]
-    D -->|"4 条"| F["保留竞争峰对<br/>核对原始曲线"]
-    D -->|"7 条未配出"| G["用 2.5 µA 和 1 µA<br/>复查弱峰并重新配对"]
-    G --> H{"弱峰复查结果"}
-    H -->|"5 条"| E
-    H -->|"1 条"| F
-    H -->|"1 条"| I["记录氧化峰<br/>还原峰和峰间距留空"]
-    E --> J["记录 Epa、Epc、ΔEp 和原始行号"]
-    F --> J
+    Import["导入 CV 并定位数据表头"] --> Cycle["优先选取完整第二圈<br/>分开氧化支和还原支"]
+    Cycle --> Detect["按默认峰突出度找峰<br/>在同一圈内配对"]
+    Detect --> Initial{"默认配对结果"}
+    Initial -->|"示例 A 检出优先峰对"| Preferred["记录优先峰对"]
+    Initial -->|"示例 C 有多个竞争峰对"| Competing["保留各候选<br/>核对原始曲线"]
+    Initial -->|"未配出峰对"| Retry["降低峰突出度门槛<br/>复查弱峰并重新配对"]
+    Retry --> Review{"弱峰复查结果"}
+    Review -->|"示例 B 检出优先峰对"| Preferred
+    Review -->|"有多个竞争峰对"| Competing
+    Review -->|"仍未配出峰对"| Partial["记录检出的单支峰（如有）<br/>缺失峰位和峰间距留空"]
+    Preferred --> Report["记录 Epa、Epc、ΔEp 和原始行号"]
+    Competing --> Report
 ```
 
-例如，有一条曲线默认只检出氧化峰。将峰突出度降至 **2.5 µA** 后，检出还原峰候选，配对结果约为 `Epa = 3.266 V`、`Epc = 3.187 V`、`ΔEp = 79 mV`。门槛降低后出现多个候选时，逐一核对两支峰形及其对应原始采样点。
+下表峰位均为虚构示例。`ΔEp = Epa − Epc`。
+
+| 示例 | 识别结果 | Epa（V） | Epc（V） | ΔEp（mV） |
+|---|---|---:|---:|---:|
+| A | 默认参数检出优先峰对 | 0.520 | 0.440 | 80 |
+| B | 降低门槛后找到弱还原峰并配对 | 0.505 | 0.450 | 55 |
+| C | 两个氧化峰均可与同一还原峰配对，保留候选供复核 | 0.560 / 0.580 | 0.470 | 90 / 110 |
 
 ### 第三步：用报告定位样品被筛选的原因
 
